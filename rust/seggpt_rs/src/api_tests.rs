@@ -220,3 +220,25 @@ fn infer_produces_chw_bool_and_keeps_calls_independent() {
     assert!(result.class_id.is_empty());
     assert_eq!(seen, [Mode::Instance, Mode::Instance, Mode::Semantic]);
 }
+
+#[test]
+fn inference_serializes_to_flat_chw_json() {
+    let output = Inference {
+        mask: vec![false, true, true, false],
+        shape: [2, 1, 2],
+        class_id: vec![0, 1],
+        inference_latency_ms: 1.25,
+        gpu_mem_mb: 2.5,
+    };
+
+    assert_eq!(
+        serde_json::to_value(output).unwrap(),
+        json!({
+            "mask": [false, true, true, false],
+            "shape": [2, 1, 2],
+            "class_id": [0, 1],
+            "inference_latency_ms": 1.25,
+            "gpu_mem_mb": 2.5
+        })
+    );
+}

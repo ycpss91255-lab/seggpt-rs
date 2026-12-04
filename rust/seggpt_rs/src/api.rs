@@ -235,7 +235,7 @@ pub enum Mode {
     Semantic,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Inference {
     /// 連續的 CHW 布林陣列。
     pub mask: Vec<bool>,
