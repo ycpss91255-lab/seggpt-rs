@@ -1,0 +1,80 @@
+# Jetson AGX Orin 上的 SegGPT Rust 推論
+
+驗證環境為 Jetson AGX Orin 64 GB、L4T R36.5、JetPack 6.2。容器以 NVIDIA L4T R36.4.0 映像為基底，實機檢查所得版本為 CUDA 12.6.68、cuDNN 9.3.0.75、TensorRT 10.3.0.30。ORT 使用 Jetson AI Lab 的 aarch64 GPU wheel 1.24.0，提供 CUDA EP、TensorRT EP 和獨立的 `libonnxruntime.so.1.24.0`。 [Jetson AI Lab wheel](https://pypi.jetson-ai-lab.io/jp6/cu126/%2Bf/d98/0b934b9a29c1a/onnxruntime_gpu-1.24.0-cp310-cp310-linux_aarch64.whl)
+
+桌機預設以 ORT API 31 編譯。Jetson 使用 Rust 1.92.0 與 `cargo build --locked --release --no-default-features --features jetson`，選用 API 24。兩個組態都透過 `load-dynamic` 讀取 `ORT_DYLIB_PATH`。
+
+## 準備與執行
+
+將 checkout 放入 `~/seggpt_rust_ws/src/`，並準備以下檔案。
+
+| 工作區內路徑 | 內容 |
+| --- | --- |
+| `models/instance_n1.onnx`、`models/instance_n2.onnx` | N=1 與 N=2 的 instance FP32 ONNX |
+| `data/testset/cases.json` 與相對路徑下的 PNG | 30 個 N=1、6 個 N=2 案例，含 hmbb |
+| `data/torch-fp32/<案例 ID>/mask.png` | 同一組案例在桌機產生的 PyTorch FP32 參考遮罩 |
+
+在 Jetson checkout 中執行以下指令。
+
+```sh
+just jetson-image
+just jetson-build
+just jetson-run cuda
+just jetson-summary cuda
+just jetson-run tensorrt
+just jetson-summary tensorrt
+```
+
+可用 `just jetson-run cuda --n 1` 選擇單一 prompt 數，或用 `--case bike-packing-n1` 選擇單一案例。Recipe 在 `cache/jetson-models` 建立相對 symlink，將 instance 模型對應到批次執行檔使用的 `seggpt_n{N}.onnx` 命名。Cargo 與 TensorRT 快取位於 `cache/`，預設輸出位於 `output/rust-<EP>/`。
+
+映像建置使用 `--network host`，因實機 Docker bridge 建置回報 veth `operation not supported`。Rust 編譯容器使用 host 網路取得 Cargo 依賴。推論容器使用 `--runtime nvidia --network none`。Rust 工具鏈與 Python 依賴均在容器內。
+
+## 量測方式
+
+每案暖機 3 次並量測 10 次。端到端時間涵蓋前處理、推論、後處理，排除 PNG 和結果檔案的讀寫。中位數合併同一 prompt 數的全部樣本。CUDA 與 TensorRT FP32 組態均關閉 TF32。TensorRT EP 優先執行，CUDA EP 接手 TensorRT 未分配的節點，CPU EP fallback 關閉。
+
+逐案一致率為預測與桌機 PyTorch FP32 參考遮罩中相等像素的比例。每案門檻為 0.999。`just jetson-summary` 輸出分組統計、逐案一致率和延遲樣本。
+
+冷啟動與記憶體使用同一套 Rust 前後處理與 EP 設定，在新程序讀入模型後執行第一筆推論。
+
+```sh
+just jetson-measure cuda bike-packing-n1
+just jetson-measure cuda bike-packing-n2
+just jetson-measure tensorrt bike-packing-n1 jetson-trt-n1-empty
+just jetson-measure tensorrt bike-packing-n1 jetson-trt-n1-empty
+```
+
+TensorRT 第一遍使用新的 cache 目錄，第二遍重用同一批 engine。兩遍的 `startup_and_session_seconds` 差值可估計建置與序列化的額外時間。Engine 大小以該目錄的 `.engine` 位元組數加總。冷啟動是從程序啟動到第一筆前處理、推論與後處理完成，扣除採樣工具握手的閒置時間。記憶體記錄 session 載入後 RSS、程序 `VmHWM` 和系統 `MemAvailable`。Orin 的 CPU 與 GPU 共用實體記憶體，系統可用 RAM 採樣反映當時全機狀態。
+
+## Orin 實測
+
+| 執行提供者 | Prompt 數 | 達到 0.999 | 最低一致率 | 端到端中位數 |
+| --- | ---: | ---: | ---: | ---: |
+| CUDA EP FP32 | 1 | 30/30 | 0.9999975605 | 811.431 ms |
+| CUDA EP FP32 | 2 | 6/6 | 1.0000000000 | 1,578.295 ms |
+| TensorRT EP FP32 | 1 | 30/30 | 0.9999975605 | 849.339 ms |
+| TensorRT EP FP32 | 2 | 6/6 | 1.0000000000 | 2,112.811 ms |
+
+兩個 EP 均只有 `india-n1` 的一致率為 0.9999975605，其他 35 案均為 1.0。正式映像各對 N=1 和 N=2 執行的 ORT profile 中，13 次推論的 kernel 都由 TensorRT EP 執行。README 所列 TF32 中位數為 516 ms，使用不同測試集和精度，僅供量級參考。 [Issue #11 CUDA 實測](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7398180646) [Issue #11 TensorRT 實測](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7398597936)
+
+TensorRT 10.3 預設組態在 N=1 進入 FP32 tactic 搜尋，約 134 秒後建置失敗。日誌回報卷積 tactic 請求 196–198 MiB 時，CUDA 當下只剩 48 MiB 可用，最後錯誤為 `Could not find any implementation for node /model/decoder_pred/decoder_pred.0/Conv`。Rust 預設組態也在 N=1 和 N=2 重現相同錯誤。 [Issue #11 TensorRT 探測](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7398052712)
+
+FP32 使用 builder optimization level 0、2 GiB workspace 後，兩份原始 ONNX 各成功建置一份 SM87 engine。 [ORT TensorRT EP 選項](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html) [TensorRT 10.3 BuilderConfig](https://docs.nvidia.com/deeplearning/tensorrt/archives/tensorrt-1030/api/python_api/infer/Core/BuilderConfig.html) [Issue #11 N=1 engine](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7398341129)
+
+| Prompt 數 | Engine 大小 | 空快取 session 初始化（ORT profile） | 空／有快取的啟動階段差 |
+| ---: | ---: | ---: | ---: |
+| 1 | 1,519,681,172 bytes | 21.956 s | 14.640 s |
+| 2 | 1,526,270,724 bytes | 24.284 s | 17.019 s |
+
+ORT profile 的 session 初始化包含圖最佳化、engine 建置、序列化與載入。空／有快取的啟動階段差估計建置與序列化額外耗時。
+
+| 執行提供者 | Prompt 數 | 快取 | 冷啟動 | 閒置 RSS | 程序峰值 RSS | 推論最低系統可用 RAM |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| CUDA FP32 | 1 | — | 3.292 s | 2.51 GiB | 5.01 GiB | 50.75 GiB |
+| CUDA FP32 | 2 | — | 4.210 s | 2.38 GiB | 6.96 GiB | 50.37 GiB |
+| TensorRT FP32 | 1 | 空 | 23.648 s | 5.40 GiB | 11.94 GiB | 48.55 GiB |
+| TensorRT FP32 | 1 | 已有 engine | 9.036 s | 5.18 GiB | 11.83 GiB | 48.90 GiB |
+| TensorRT FP32 | 2 | 空 | 27.291 s | 6.21 GiB | 12.21 GiB | 48.43 GiB |
+| TensorRT FP32 | 2 | 已有 engine | 10.316 s | 5.99 GiB | 12.07 GiB | 48.86 GiB |
+
+冷啟動與 RSS 每組取一筆 bike-packing 資料，記憶體峰值包含 session 建立期間。 [Issue #11 CUDA 冷啟動](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7398336955)
