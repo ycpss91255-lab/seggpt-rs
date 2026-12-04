@@ -233,3 +233,15 @@ async fn rejects_out_of_range_class_id() {
         json!({"error": "每張遮罩須有一個 class_id，最大值為 31"})
     );
 }
+
+#[tokio::test]
+async fn rejects_body_over_32_mib() {
+    let input = png(255);
+    let oversized = vec![0; 32 * 1024 * 1024 + 1];
+    let response = multipart(&[("target", &oversized), ("refs", &input), ("masks", &input)]).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        json_body(response).await,
+        json!({"error": "無法讀取 multipart 請求"})
+    );
+}
