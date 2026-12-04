@@ -48,6 +48,8 @@ TensorRT 第一遍使用新的 cache 目錄，第二遍重用同一批 engine。
 
 ## Orin 實測
 
+本節已完成的初次量測均為條件 A：MAXN、jetson_clocks 關閉、風扇使用 cool 自動調節。之後在同一設定用新的 SSH 連線以 jtop 和 `nvpmodel -q` 確認，採得風扇 46.7%／1,794 rpm、TJ／GPU 66.5°C。初次量測早於 500 ms 取樣開始。 [Issue #11 電源與散熱紀錄](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399007008)
+
 | 執行提供者 | Prompt 數 | 達到 0.999 | 最低一致率 | 端到端中位數 |
 | --- | ---: | ---: | ---: | ---: |
 | CUDA EP FP32 | 1 | 30/30 | 0.9999975605 | 811.431 ms |
@@ -78,3 +80,26 @@ ORT profile 的 session 初始化包含圖最佳化、engine 建置、序列化�
 | TensorRT FP32 | 2 | 已有 engine | 10.316 s | 5.99 GiB | 12.07 GiB | 48.86 GiB |
 
 冷啟動與 RSS 每組取一筆 bike-packing 資料，記憶體峰值包含 session 建立期間。 [Issue #11 CUDA 冷啟動](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7398336955)
+
+## 較高的 TensorRT builder level
+
+使用同一組模型、FP32、關閉 TF32，並讓每次建置獨占 GPU。失敗組的耗時從 TensorRT EP 載入 plugins 的第一筆日誌計到 builder 回報錯誤。表中的需求和可用容量取自 TensorRT tactic 診斷。
+
+| Builder level | Workspace 上限 | Prompt 數 | 建置結果 | 耗時 | Tactic 需求／可用 |
+| ---: | ---: | ---: | --- | ---: | --- |
+| 3 | 512 MiB | 1 | decoder Conv 無可用 tactic | 約 146 s | 196–198／50 MiB |
+| 3 | 512 MiB | 2 | decoder Conv 無可用 tactic | 約 257 s | 394／55 MiB |
+| 3 | 2 GiB | 1 | decoder Conv 無可用 tactic | 約 145 s | — |
+| 3 | 2 GiB | 2 | decoder Conv 無可用 tactic | 約 256 s | 394／43 MiB |
+
+## 電源與散熱矩陣
+
+在新 SSH 連線的 Orin checkout 執行同一個指令，依序量測 A 與 B，或以 `A`、`B` 只執行其中一組。
+
+```sh
+bash rust/jetson/matrix.sh AB
+```
+
+須先準備前述 Rust 容器、`jetson-build` 及 `jetson-measure` 的 worker，以及能執行 `tools/onnx_export/torch_ref.py` 的 L4T PyTorch 映像。PyTorch 映像以 `dustynv/l4t-pytorch:r36.4.0` 為基底，容器內另裝 NumPy 1.x、timm 0.9.7、fairscale 0.4.13、fvcore、yacs 0.1.8 與 PyYAML。權重放在 `models/seggpt_vit_large.pth`。必要時可設定 `SEGGPT_JETSON_IMAGE` 和 `SEGGPT_JETSON_TORCH_IMAGE`。
+
+結果位於 `output/jetson-matrix/<UTC 時間>/<A 或 B>/<後端>/n<N>/`。每組記錄前後的 jtop 與 nvpmodel 快照、500 ms tegrastats、冷啟動及 RSS、逐案一致率和延遲。B 的切換由監督者處理。程式寫出 `cache/clocks/request-on` 後等待新的 `ack-on`，並驗證 MAXN、jetson_clocks 開啟和風扇全速。測試結束或程式收到中止訊號時寫出 `request-off`、等待 `ack-off`，再唯讀確認還原到 A。每個 B 結果目錄保存兩份 ack。
