@@ -14,7 +14,7 @@ SegGPT visual prompt 分割 backend。给定一张 target image 与一组以上�
 |---|---|---|
 | Layer 1 | `src/seggpt/runtime/` | Kernel — SegGPT model + service code（stateful `target` / `prompt` / `reset`）。内部使用，不对外暴露。 |
 | Layer 2 | `src/seggpt/api/` | 稳定 Python API：`SegGPTBackend.infer(target, refs, masks)` -> raw `{mask, class_id, inference_latency_ms, gpu_mem_mb}`。Stateless one-shot。下游 consumer 应该 import 的入口。 |
-| Layer 3 | `src/seggpt/server/` | FastAPI HTTP wrapper，包 Layer 2 给外部 client / 交互式测试使用。 |
+| Layer 3 | `rust/seggpt_rs/src/bin/seggpt-http.rs` | 供外部客户端调用的 Rust HTTP 服务。 |
 
 ## Quick Start
 
@@ -38,13 +38,17 @@ result = backend.infer(target_image, reference_images, reference_masks)
 # {'mask': ndarray (C,H,W), 'class_id': ndarray, 'inference_latency_ms': float, 'gpu_mem_mb': float}
 ```
 
-走 HTTP（Layer 3）：
+走 HTTP（Layer 3），启动方式见 [HTTP API](rust-http.md)：
+
+将 `TESTSET` 设为包含 hmbb PNG 的测试集目录，并以 `instance 2` 启动服务。
 
 ```bash
-curl -X POST http://localhost:8888/infer \
-     -F target=@target.png \
-     -F refs=@ref1.png -F refs=@ref2.png \
-     -F masks=@mask1.png -F masks=@mask2.png
+curl --fail-with-body --silent --show-error http://localhost:8888/healthz
+curl --fail-with-body --silent --show-error http://localhost:8888/infer \
+    -F "target=@$TESTSET/hmbb_3.png" \
+    -F "refs=@$TESTSET/hmbb_1.png" -F "refs=@$TESTSET/hmbb_2.png" \
+    -F "masks=@$TESTSET/hmbb_1_mask.png" -F "masks=@$TESTSET/hmbb_2_mask.png" \
+    -o http-mask.json
 ```
 
 ## 目录结构
@@ -61,7 +65,7 @@ seggpt/
 │   └── seggpt/                  Python package（安装为 `seggpt`）
 │       ├── runtime/             Layer 1 kernel（移植自旧 SegGPT model + service）
 │       ├── api/                 Layer 2 Python API（稳定契约）
-│       └── server/              Layer 3 FastAPI HTTP wrapper
+│       └── server/              Python server 预留目录
 ├── third_party/
 │   └── detectron2/              detectron2 v0.6（git subtree）
 ├── test/

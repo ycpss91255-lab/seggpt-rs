@@ -11,4 +11,12 @@ jetson = ["ort/api-24"]
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "tensorrt"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+futures-util = { version = "0.3", default-features = false }
+tower = { version = "0.5", features = ["util"] }
