@@ -290,3 +290,33 @@ async fn rejects_concurrent_inference_and_keeps_health_ready() {
         json!({"error": "服務忙碌，請稍後重試"})
     );
 }
+
+#[tokio::test]
+async fn inference_recovers_after_backend_panics() {
+    let mut first = true;
+    let app = router(Box::new(move |_| {
+        assert!(!std::mem::take(&mut first), "測試用 backend panic");
+        Ok(Inference {
+            mask: vec![],
+            shape: [0, 1, 1],
+            class_id: vec![],
+            inference_latency_ms: 0.0,
+            gpu_mem_mb: 0.0,
+        })
+    }));
+    let input = png(255);
+    let fields = [
+        ("target", input.as_slice()),
+        ("refs", &input),
+        ("masks", &input),
+    ];
+    let failure = app
+        .clone()
+        .oneshot(multipart_request(&fields))
+        .await
+        .unwrap();
+    assert_eq!(failure.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(json_body(failure).await["error"].is_string());
+    let next = app.oneshot(multipart_request(&fields)).await.unwrap();
+    assert_eq!(next.status(), StatusCode::OK);
+}

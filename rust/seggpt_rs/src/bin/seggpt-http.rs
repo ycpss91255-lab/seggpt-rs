@@ -210,7 +210,12 @@ async fn infer(
     let prompt = parse(form).await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let result = app.backend.lock().map_err(HttpError::internal)?(prompt)?;
+        let mut backend = app.backend.lock().unwrap_or_else(|poisoned| {
+            eprintln!("上一筆推論中斷，恢復 backend 鎖");
+            app.backend.clear_poison();
+            poisoned.into_inner()
+        });
+        let result = backend(prompt)?;
         Ok(Json(result).into_response())
     })
     .await
@@ -266,18 +271,21 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     if configs.is_empty() {
         configs.push((Mode::Instance, 1));
     }
-    let mut models = Vec::new();
-    for (kind, count) in configs {
+    let prepare = move |kind, count| -> Result<SegGpt, Box<dyn Error + Send + Sync>> {
         let mut model = if tensorrt {
             SegGpt::with_tensorrt_context(&directory)
         } else {
             SegGpt::new(&directory)
         };
         model.prepare(kind, count)?;
-        models.push(((kind, count), model));
+        Ok(model)
+    };
+    let mut models = Vec::new();
+    for (kind, count) in configs {
+        models.push(((kind, count), Some(prepare(kind, count)?)));
     }
     let app = router(Box::new(move |prompt| {
-        let model = loaded_model(&mut models, &prompt)?;
+        let slot = loaded_model(&mut models, &prompt)?;
         let decoded = Decoded::from_prompt(&prompt)?;
         let refs: Vec<_> = decoded.refs.iter().map(Raster::input).collect();
         let masks: Vec<_> = decoded.masks.iter().map(Raster::input).collect();
@@ -285,7 +293,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             .ids
             .as_ref()
             .map(|ids| ids.iter().map(Vec::as_slice).collect::<Vec<_>>());
-        model
+        // 若推論 panic，session 會隨區域變數釋放，下次請求重新載入。
+        let mut model = match slot.take() {
+            Some(model) => model,
+            None => prepare(prompt.mode, prompt.refs.len()).map_err(HttpError::internal)?,
+        };
+        let result = model
             .infer(
                 decoded.target.input(),
                 &refs,
@@ -293,7 +306,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
                 prompt.mode,
                 ids.as_deref(),
             )
-            .map_err(HttpError::internal)
+            .map_err(HttpError::internal);
+        *slot = Some(model);
+        result
     }));
     let bind = std::env::var("SEGGPT_HTTP_BIND").unwrap_or_else(|_| "0.0.0.0:8888".into());
     let listener = TcpListener::bind(bind).await?;
