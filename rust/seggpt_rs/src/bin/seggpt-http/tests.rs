@@ -199,3 +199,20 @@ async fn rejects_unloaded_model_combination() {
         json!({"error": "服務未載入此模式與 prompt 數對應的模型"})
     );
 }
+
+#[tokio::test]
+async fn rejects_invalid_class_id_format() {
+    let input = png(255);
+    let response = multipart(&[
+        ("target", &input),
+        ("refs", &input),
+        ("masks", &input),
+        ("class_id", b"[0]"),
+    ])
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await,
+        json!({"error": "class_id 須為 JSON 巢狀整數陣列"})
+    );
+}
