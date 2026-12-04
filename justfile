@@ -85,3 +85,51 @@ rust-memory-experiment-summary:
 
 rust-memory-scan label image:
     bash tools/rust_memory/scan.sh "{{label}}" "{{image}}"
+
+jetson_workspace := env_var_or_default("SEGGPT_JETSON_WORKSPACE", env_var("HOME") + "/seggpt_rust_ws")
+jetson_image := "seggpt-jetson:i11"
+jetson_docker := 'docker run --rm --runtime nvidia -v "' + jetson_workspace + ':/ws"'
+jetson_binary := "/ws/cache/jetson-target/release/seggpt_rs"
+
+jetson-image:
+    docker build --network host --platform linux/arm64 -t {{jetson_image}} rust/jetson
+
+jetson-build:
+    workspace="{{jetson_workspace}}"; checkout=$(realpath --relative-to="$workspace" "$PWD"); \
+        [[ "$checkout" != .. && "$checkout" != ../* ]] || { echo "請在 Jetson 工作區內執行" >&2; exit 1; }; \
+        mkdir -p "$workspace/cache/jetson-cargo"; \
+        {{jetson_docker}} --network host -w "/ws/$checkout/rust/seggpt_rs" \
+            -e CARGO_HOME=/ws/cache/jetson-cargo -e CARGO_TARGET_DIR=/ws/cache/jetson-target \
+            {{jetson_image}} cargo build --locked --release --no-default-features --features jetson
+
+_jetson-models:
+    mkdir -p "{{jetson_workspace}}/cache/jetson-models" "{{jetson_workspace}}/cache/jetson-trt"
+    for n in 1 2; do \
+        test -s "{{jetson_workspace}}/models/instance_n$n.onnx"; \
+        ln -sfn "../../models/instance_n$n.onnx" "{{jetson_workspace}}/cache/jetson-models/seggpt_n$n.onnx"; \
+    done
+
+jetson-run ep *args: _jetson-models
+    {{jetson_docker}} --network none -e SEGGPT_ORT_PROFILE_PREFIX {{jetson_image}} {{jetson_binary}} \
+        --ep "{{ep}}" --model-dir /ws/cache/jetson-models --engine-cache /ws/cache/jetson-trt {{args}}
+
+jetson-summary ep:
+    workspace="{{jetson_workspace}}"; checkout=$(realpath --relative-to="$workspace" "$PWD"); \
+        [[ "$checkout" != .. && "$checkout" != ../* ]] || { echo "請在 Jetson 工作區內執行" >&2; exit 1; }; \
+        {{jetson_docker}} --network none {{jetson_image}} python3 "/ws/$checkout/rust/jetson/summary.py" \
+            /ws/data/testset/cases.json /ws/data/torch-fp32 "/ws/output/rust-{{ep}}"
+
+jetson-measure ep case cache="jetson-trt": _jetson-models
+    workspace="{{jetson_workspace}}"; checkout=$(realpath --relative-to="$workspace" "$PWD"); \
+        [[ "$checkout" != .. && "$checkout" != ../* ]] || { echo "請在 Jetson 工作區內執行" >&2; exit 1; }; \
+        [[ "{{cache}}" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "請指定單一快取目錄名稱" >&2; exit 1; }; \
+        {{jetson_docker}} --network host -e CARGO_HOME=/ws/cache/jetson-cargo \
+            -e CARGO_TARGET_DIR=/ws/cache/jetson-measure-target {{jetson_image}} bash -euc 'checkout="$1"; source=/ws/cache/jetson-measure-source; \
+                mkdir -p "$source"; cp -r "$checkout/rust/seggpt_rs/"{Cargo.toml,Cargo.lock,rust-toolchain.toml,src} "$source/"; \
+                cp "$checkout/tools/rust_memory/worker.rs" "$source/src/bin/rust_memory.rs"; \
+                cd "$source"; cargo build --locked --release --no-default-features --features jetson --bin rust_memory' \
+            bash "/ws/$checkout"; \
+        {{jetson_docker}} --network none -e "PYTHONPATH=/ws/$checkout/tools/deploy_quant" \
+            {{jetson_image}} python3 "/ws/$checkout/rust/jetson/measure_run.py" \
+            /ws/cache/jetson-measure-target/release/rust_memory "{{ep}}" "{{case}}" \
+            /ws/cache/jetson-models "/ws/cache/{{cache}}"
