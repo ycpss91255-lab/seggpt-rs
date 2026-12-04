@@ -216,3 +216,20 @@ async fn rejects_invalid_class_id_format() {
         json!({"error": "class_id 須為 JSON 巢狀整數陣列"})
     );
 }
+
+#[tokio::test]
+async fn rejects_out_of_range_class_id() {
+    let input = png(255);
+    let response = multipart(&[
+        ("target", &input),
+        ("refs", &input),
+        ("masks", &input),
+        ("class_id", b"[[99]]"),
+    ])
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await,
+        json!({"error": "每張遮罩須有一個 class_id，最大值為 31"})
+    );
+}
