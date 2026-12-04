@@ -35,7 +35,7 @@ HTTP 回傳的 mask 格式見 [Rust HTTP API](rust-http.md)。
 
 ## CPU 驗收
 
-工作區需含 [#35 驗收資料](rust-ort.md)中的 `data/testset`、`output/onnx/seggpt_n{1,2}.onnx` 與 `output/torch-fp32`，並備妥含 Python 比對工具依賴的 `seggpt-rust-spike:local` 映像。已有的 `output/rust-cuda` 結果會在報告中與 CPU 並列。
+工作區需含 [#35 驗收資料](rust-ort.md)中的 `data/testset`、`output/onnx/seggpt_n{1,2}.onnx` 與 `output/torch-fp32`，並備妥含 Python 比對工具依賴的 `seggpt-rust-spike:local` 映像。CUDA FP32 欄位使用已有的 `output/rust-cuda` 結果。若要重建這一欄，先在有 GPU 的環境執行 `just --justfile rust/justfile run cuda`。沒有 CUDA 結果時，報告會列出缺少的項目，CPU 驗收仍可獨立執行。
 
 ```bash
 export SEGGPT_WORKSPACE=/path/to/workspace
