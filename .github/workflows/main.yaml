@@ -75,11 +75,25 @@ jobs:
       - run: bash rust/tests/ci-jetson.sh
       - run: bash rust/ci-check.sh
 
+  rust-runtime-image:
+    name: Rust HTTP image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: 建置並檢查預設 Rust HTTP 映像
+        run: |
+          docker build -t seggpt-http:local rust
+          startup=$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' seggpt-http:local)
+          test "$startup" = '["seggpt-http"] ["/models"]'
+
   ci-rollup:
     # merge queue 唯一的必要 check：needs 的 job 必須全部 success。
     name: ci-rollup
     if: always()
-    needs: [call-docker-build, rust]
+    needs: [call-docker-build, rust, rust-runtime-image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
