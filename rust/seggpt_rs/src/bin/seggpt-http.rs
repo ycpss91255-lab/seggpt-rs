@@ -232,6 +232,18 @@ fn router(backend: Backend) -> Router {
         })
 }
 
+fn loaded_model<'a, T>(
+    models: &'a mut [((Mode, usize), T)],
+    prompt: &Prompt,
+) -> Result<&'a mut T, HttpError> {
+    let key = (prompt.mode, prompt.refs.len());
+    models
+        .iter_mut()
+        .find(|(config, _)| *config == key)
+        .map(|(_, model)| model)
+        .ok_or_else(|| HttpError::bad("服務未載入此模式與 prompt 數對應的模型"))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut args = std::env::args().skip(1).peekable();
@@ -265,11 +277,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         models.push(((kind, count), model));
     }
     let app = router(Box::new(move |prompt| {
-        let key = (prompt.mode, prompt.refs.len());
-        let (_, model) = models
-            .iter_mut()
-            .find(|(config, _)| *config == key)
-            .ok_or_else(|| HttpError::bad("服務未載入此模式與 prompt 數對應的模型"))?;
+        let model = loaded_model(&mut models, &prompt)?;
         let decoded = Decoded::from_prompt(&prompt)?;
         let refs: Vec<_> = decoded.refs.iter().map(Raster::input).collect();
         let masks: Vec<_> = decoded.masks.iter().map(Raster::input).collect();

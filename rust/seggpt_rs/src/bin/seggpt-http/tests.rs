@@ -7,7 +7,7 @@ use axum::{
 use serde_json::Value;
 use tower::ServiceExt;
 
-async fn request(method: &str, path: &str, content_type: &str, body: Vec<u8>) -> Response {
+async fn request(request: Request<Body>) -> Response {
     router(Box::new(|prompt| {
         let decoded = Decoded::from_prompt(&prompt)?;
         let class_id = if prompt.mode == Mode::Semantic {
@@ -31,14 +31,7 @@ async fn request(method: &str, path: &str, content_type: &str, body: Vec<u8>) ->
             gpu_mem_mb: 2.5,
         })
     }))
-    .oneshot(
-        Request::builder()
-            .method(method)
-            .uri(path)
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap(),
-    )
+    .oneshot(request)
     .await
     .unwrap()
 }
@@ -61,7 +54,7 @@ fn png(value: u8) -> Vec<u8> {
     bytes.into_inner()
 }
 
-async fn multipart(fields: &[(&str, &[u8])]) -> Response {
+fn multipart_request(fields: &[(&str, &[u8])]) -> Request<Body> {
     let mut body = Vec::new();
     for (name, bytes) in fields {
         body.extend(
@@ -71,18 +64,19 @@ async fn multipart(fields: &[(&str, &[u8])]) -> Response {
         body.extend(b"\r\n");
     }
     body.extend(b"--fixture--\r\n");
-    request(
-        "POST",
-        "/infer",
-        "multipart/form-data; boundary=fixture",
-        body,
-    )
-    .await
+    Request::post("/infer")
+        .header("content-type", "multipart/form-data; boundary=fixture")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn multipart(fields: &[(&str, &[u8])]) -> Response {
+    request(multipart_request(fields)).await
 }
 
 #[tokio::test]
 async fn health_route() {
-    let response = request("GET", "/healthz", "", vec![]).await;
+    let response = request(Request::get("/healthz").body(Body::empty()).unwrap()).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json_body(response).await, json!({"status": "ok"}));
 }
@@ -108,7 +102,13 @@ async fn multipart_preserves_repeated_pairs() {
 #[tokio::test]
 async fn bad_requests_are_json() {
     for response in [
-        request("POST", "/infer", "text/plain", vec![]).await,
+        request(
+            Request::post("/infer")
+                .header("content-type", "text/plain")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await,
         multipart(&[]).await,
         multipart(&[
             ("target", b"broken"),
@@ -167,5 +167,35 @@ async fn rejects_unsupported_mode() {
     assert_eq!(
         json_body(response).await,
         json!({"error": "mode 必須是 instance 或 semantic"})
+    );
+}
+
+#[tokio::test]
+async fn rejects_unloaded_model_combination() {
+    let mut loaded = [((Mode::Instance, 1), ()), ((Mode::Semantic, 2), ())];
+    let app = router(Box::new(move |prompt| {
+        loaded_model(&mut loaded, &prompt)?;
+        Ok(Inference {
+            mask: vec![],
+            shape: [0, 1, 1],
+            class_id: vec![],
+            inference_latency_ms: 0.0,
+            gpu_mem_mb: 0.0,
+        })
+    }));
+    let input = png(255);
+    let response = app
+        .oneshot(multipart_request(&[
+            ("target", &input),
+            ("refs", &input),
+            ("masks", &input),
+            ("mode", b"semantic"),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await,
+        json!({"error": "服務未載入此模式與 prompt 數對應的模型"})
     );
 }
