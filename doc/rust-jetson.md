@@ -133,6 +133,15 @@ NVIDIA 說明 Tegra 的 GPU 與 CPU 共用 DRAM，`cudaMemGetInfo()` 是當下�
 
 條件 A 下，明確指定 level 3、2 GiB workspace 並於完整 ack 後建置，N=1／N=2 engine 各為 1,519,778,868／1,526,334,092 bytes，空快取冷啟動 160.326／279.264 秒。兩組共 36 案皆達標。N=1 中位數 631.583 ms，N=2 為 1,578.913 ms；N=2 與 CUDA FP32 初測差距小於 1 ms。 [Issue #11 level 3 N=1](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399815003) [Issue #11 level 3 N=2](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399958948)
 
+條件 B 四組都在收到完整清 cache ack 後才啟動。預設 builder 與明確指定 level 3／2 GiB 的兩份 engine 各完成 36/36。N=1 最低一致率為 0.9999975605，兩組 N=2 的六案均逐像素相同。level 3 N=2 建置期間，500 ms 採樣的最低 MemFree 為 38.92 GiB。 [Issue #11 B 組清 cache 實測](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7401173829)
+
+| B 的 builder | N | Engine 大小（bytes） | 空快取冷啟動（s） | 啟動與 session（s） |
+| --- | ---: | ---: | ---: | ---: |
+| 預設 | 1 | 1,519,743,940 | 148.512 | 147.901 |
+| 預設 | 2 | 1,526,294,820 | 270.646 | 269.092 |
+| Level 3／2 GiB | 1 | 1,519,743,940 | 148.444 | 147.830 |
+| Level 3／2 GiB | 2 | 1,526,322,708 | 268.391 | 266.834 |
+
 ## 落地評估的量測方式
 
 `deployment.json` 保存每案樣本的 p50、p90、p99、min、max，序列推論吞吐量為樣本數除以端到端樣本總秒數。以每 500 ms 的 tegrastats 瞬時值彙整 `VIN_SYS_5V0`、`VDD_GPU_SOC`、`VDD_CPU_CV`。功耗區間由每案結果寫入時間與暖機後的 10 個端到端計時樣本估算，會受寫檔時間與取樣頻率影響。能耗為區間內能量加總除以涵蓋推論次數。NVIDIA 的 AGX Orin 電源監測表將 `VIN_SYS_5V0` 定義為 5 V 系統軌。模組估計以同一樣本的三條軌相加，並分別提供 5 V 軌與模組估計的 J/inference。全開發板與外接設備耗能需外部輸入電表。 [NVIDIA Orin 電源監測](https://docs.nvidia.com/jetson/archives/r36.4.4/DeveloperGuide/SD/PlatformPowerAndPerformance/JetsonOrinNanoSeriesJetsonOrinNxSeriesAndJetsonAgxOrinSeries.html) [NVIDIA tegrastats](https://docs.nvidia.com/jetson/archives/r36.4.4/DeveloperGuide/AT/JetsonLinuxDevelopmentTools/TegrastatsUtility.html)
@@ -163,5 +172,9 @@ bash rust/jetson/matrix.sh AB sustain 600
 | A／TensorRT 預設 FP32，清 cache 實驗 | 2 | 6/6 | 1,576.60／1,578.92／1,579.20 | 1,557.92／1,579.32 | 0.635 | 45.63／49.34 | 71.87 | 67.84／69.25／69.25 | 10.456 | 5.99／12.06 | 52.22 | 未觀測到 |
 | A／TensorRT level 3 FP32，清 cache 實驗 | 1 | 30/30 | 631.58／632.03／633.34 | 612.04／633.71 | 1.587 | 51.32／55.46 | 32.34 | 70.88／72.12／72.47 | 9.353 | 5.17／11.83 | 52.70 | 未觀測到 |
 | A／TensorRT level 3 FP32，清 cache 實驗 | 2 | 6/6 | 1,578.91／1,579.96／1,581.34 | 1,562.00／1,581.70 | 0.634 | 45.42／48.73 | 71.65 | 68.19／69.19／69.22 | 10.062 | 5.99／12.06 | 52.33 | 未觀測到 |
+| B／TensorRT 預設 FP32，清 cache 實驗 | 1 | 30/30 | 600.51／600.78／601.35 | 600.01／601.72 | 1.665 | 53.97／56.65 | 32.41 | 65.31／66.44／66.44 | 8.715 | 5.17／11.83 | 51.79 | 未觀測到 |
+| B／TensorRT 預設 FP32，清 cache 實驗 | 2 | 6/6 | 1,538.68／1,539.64／1,540.20 | 1,537.81／1,540.25 | 0.650 | 47.03／49.82 | 72.37 | 61.62／62.72／62.72 | 9.673 | 5.99／12.06 | 48.90 | 未觀測到 |
+| B／TensorRT level 3 FP32，清 cache 實驗 | 1 | 30/30 | 600.81／601.13／602.10 | 600.41／602.68 | 1.664 | 53.84／56.65 | 32.35 | 64.62／66.09／65.94 | 8.590 | 5.17／11.83 | 51.80 | 未觀測到 |
+| B／TensorRT level 3 FP32，清 cache 實驗 | 2 | 6/6 | 1,540.01／1,540.48／1,540.94 | 1,539.10／1,540.99 | 0.649 | 47.25／50.41 | 72.76 | 61.62／62.69／62.69 | 9.565 | 5.99／12.06 | 48.91 | 未觀測到 |
 
 節流警示取自 jtop 和 Linux cooling state 的有效取樣。第一筆 A 組清 cache 的 N=1 僅有後段 jtop 串流，GPU 溫度與節流欄的涵蓋時間較短。
