@@ -102,8 +102,10 @@ Level 2 的 N=2 engine 為 1,526,269,892 bytes，六案遮罩皆與桌機 FP32 �
 | --- | ---: | ---: | ---: | ---: |
 | FP32 | 1 | 30/30 | 1.0 | 937.639 ms |
 | FP32 | 2 | 6/6 | 1.0 | 1,822.392 ms |
+| TF32 | 1 | 29/30 | 0.9988436768 | 557.816 ms |
+| TF32 | 2 | 6/6 | 0.9998633880 | 1,038.591 ms |
 
-首輪為條件 A。FP32 的 500 ms 系統取樣涵蓋後段，完整同步採樣由後續矩陣提供。 [Issue #11 PyTorch FP32](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399176550)
+首輪為條件 A。TF32 的 `india-n1` 低於門檻。FP32 的 500 ms 系統取樣涵蓋後段，完整同步採樣由後續矩陣提供。 [Issue #11 PyTorch FP32](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399176550)
 
 ## 電源與散熱矩陣
 
@@ -120,3 +122,21 @@ bash rust/jetson/matrix.sh AB
 每個條件先用空 engine cache 測試 TensorRT 預設 builder 與 level 3／2 GiB。每次建置前另寫 `request-dropcaches`，等待新的 `ack-dropcaches`，並保存 ack 和每 500 ms 的 `MemFree`、`MemAvailable`、`Cached`。正常 CUDA、level 0 TensorRT 與 PyTorch 跑次會記錄沒有針對該跑次送出清 cache 請求。
 
 NVIDIA 說明 Tegra 的 GPU 與 CPU 共用 DRAM，`cudaMemGetInfo()` 是當下快照、排除 swap，可能低於系統回收記憶體後的可分配容量。此說明未將 CUDA 的數值定義成 Linux `MemFree`。以已完成的 tactic 日誌判斷 page cache 的因果仍須對照清除前後的 `MemFree`、`MemAvailable`、`Cached` 與建置結果。 [CUDA for Tegra Application Note](https://docs.nvidia.com/cuda/cuda-for-tegra-appnote/index.html) [CUDA Runtime Memory API](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html)
+
+### 清 cache 的首批結果
+
+條件 A 下，預設 builder 的 N=1 在清 cache 這輪產出 1,519,778,268 bytes engine，冷啟動 158.322 秒。30/30 案達標，最低一致率 0.9999975605，端到端中位數 634.877 ms。第一筆 ack 先包含清除前的數值，MemFree 在程序啟動後約 2 秒才大幅上升；該筆保留完整 ack 與啟動當時讀到的版本。預設 builder 原先失敗，清除後的結果支持進一步驗證記憶體回收對 tactic 搜尋的影響。 [Issue #11 建置結果](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399451627) [Issue #11 builder 更正](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399538884)
+
+條件 A 下，預設 builder 的 N=2 在完整 ack 後才開始，產出 1,526,300,668 bytes engine，冷啟動 276.260 秒。清除前後 MemFree 為 54,172,140／62,385,232 KiB，Cached 為 4,171,020／491,748 KiB。 [Issue #11 N=2 清 cache](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399638234)
+
+## 落地評估的量測方式
+
+`deployment.json` 保存每案樣本的 p50、p90、p99、min、max，序列推論吞吐量為樣本數除以端到端樣本總秒數。以每 500 ms 的 tegrastats 瞬時值彙整 `VIN_SYS_5V0`、`VDD_GPU_SOC`、`VDD_CPU_CV`。功耗區間由每案結果寫入時間與暖機後的 10 個端到端計時樣本估算，會受寫檔時間與取樣頻率影響。能耗為區間內能量加總除以涵蓋推論次數，欄位標出所用電源軌。
+
+CPU、GPU、SOC0–2 與 TJ 記錄起始可觀測值及推論區間平均與最高值，GPU 溫度可由 jtop 補齊；CV0–2 若 DLA 未上線，標為 offline。CPU、GPU、EMC 時脈與風扇 PWM／rpm 使用 500 ms jtop，Linux thermal cooling states 保留原始樣本。節流欄表示是否觀測到 thermal throttle alert，取樣缺失時保留未知。RSS 與系統可用 RAM 分別呈現，Orin GPU 與 CPU 共用實體 DRAM。
+
+下列指令在已還原的 Orin 使用 GPU 互斥鎖，依序跑 A、B。每個條件用 Rust CUDA、Rust TensorRT 和 PyTorch FP32 各持續約 600 秒，固定 bike-packing N=1 並保留同一個 session。比較首尾各 120 秒的延遲、溫度及時脈。持續負載前取 20 秒板上閒置功耗，環境快照、原始採樣與部署彙整放在同一目錄。
+
+```sh
+bash rust/jetson/matrix.sh AB sustain 600
+```
