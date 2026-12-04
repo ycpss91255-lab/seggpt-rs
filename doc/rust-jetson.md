@@ -131,7 +131,7 @@ NVIDIA 說明 Tegra 的 GPU 與 CPU 共用 DRAM，`cudaMemGetInfo()` 是當下�
 
 ## 落地評估的量測方式
 
-`deployment.json` 保存每案樣本的 p50、p90、p99、min、max，序列推論吞吐量為樣本數除以端到端樣本總秒數。以每 500 ms 的 tegrastats 瞬時值彙整 `VIN_SYS_5V0`、`VDD_GPU_SOC`、`VDD_CPU_CV`。功耗區間由每案結果寫入時間與暖機後的 10 個端到端計時樣本估算，會受寫檔時間與取樣頻率影響。能耗為區間內能量加總除以涵蓋推論次數，欄位標出所用電源軌。
+`deployment.json` 保存每案樣本的 p50、p90、p99、min、max，序列推論吞吐量為樣本數除以端到端樣本總秒數。以每 500 ms 的 tegrastats 瞬時值彙整 `VIN_SYS_5V0`、`VDD_GPU_SOC`、`VDD_CPU_CV`。功耗區間由每案結果寫入時間與暖機後的 10 個端到端計時樣本估算，會受寫檔時間與取樣頻率影響。能耗為區間內能量加總除以涵蓋推論次數。NVIDIA 的 AGX Orin 電源監測表將 `VIN_SYS_5V0` 定義為 5 V 系統軌。模組估計以同一樣本的三條軌相加，並分別提供 5 V 軌與模組估計的 J/inference。全開發板與外接設備耗能需外部輸入電表。 [NVIDIA Orin 電源監測](https://docs.nvidia.com/jetson/archives/r36.4.4/DeveloperGuide/SD/PlatformPowerAndPerformance/JetsonOrinNanoSeriesJetsonOrinNxSeriesAndJetsonAgxOrinSeries.html) [NVIDIA tegrastats](https://docs.nvidia.com/jetson/archives/r36.4.4/DeveloperGuide/AT/JetsonLinuxDevelopmentTools/TegrastatsUtility.html)
 
 CPU、GPU、SOC0–2 與 TJ 記錄起始可觀測值及推論區間平均與最高值，GPU 溫度可由 jtop 補齊；CV0–2 若 DLA 未上線，標為 offline。CPU、GPU、EMC 時脈與風扇 PWM／rpm 使用 500 ms jtop，Linux thermal cooling states 保留原始樣本。節流欄表示是否觀測到 thermal throttle alert，取樣缺失時保留未知。RSS 與系統可用 RAM 分別呈現，Orin GPU 與 CPU 共用實體 DRAM。
 
@@ -140,3 +140,14 @@ CPU、GPU、SOC0–2 與 TJ 記錄起始可觀測值及推論區間平均與最�
 ```sh
 bash rust/jetson/matrix.sh AB sustain 600
 ```
+
+### 落地評估
+
+延遲為端到端。冷啟動欄採用已有 engine 的 TensorRT 跑次，建置冷啟動見前節。功耗為推論期間的模組三軌估計。原始資料及逐軌、逐溫度點、頻率、風扇與記憶體的完整統計保存在各結果目錄的 `deployment.json` 和 500 ms 取樣檔。
+
+| 條件／後端 | N | 達標 | p50／p90／p99（ms） | min／max（ms） | inference/s | 模組平均／峰值（W） | 模組 J/inference | CPU／GPU／TJ 最高（°C） | 冷啟動（s） | 閒置／峰值 RSS（GiB） | 推論最低可用 RAM（GiB） |
+| --- | ---: | ---: | --- | --- | ---: | --- | ---: | --- | ---: | --- | ---: |
+| A／TensorRT 預設，清 cache 實驗 | 1 | 30/30 | 634.88／635.36／636.72 | 617.09／636.92 | 1.578 | 50.74／54.10 | 32.15 | 69.78／71.38／71.66 | 9.355 | 5.17／11.83 | 52.37 |
+| A／TensorRT 預設，清 cache 實驗 | 2 | 6/6 | 1,576.60／1,578.92／1,579.20 | 1,557.92／1,579.33 | 0.635 | 45.63／49.34 | 71.87 | 67.84／69.25／69.25 | 10.456 | 5.99／12.06 | 52.22 |
+
+這兩組在已有 jtop 取樣的區間未見 thermal throttle alert。N=1 的 jtop 串流在該跑次後段開始，GPU 溫度和節流觀測的涵蓋時間較短。
