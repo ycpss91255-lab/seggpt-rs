@@ -68,18 +68,22 @@ def summarize_power(samples, windows, inference_count):
         hi = min(hi, lo + 2 * INTERVAL_SECONDS)
         overlap = sum(max(0, min(hi, end) - max(lo, start)) for start, end in windows)
         if overlap:
-            for name, watts in sample["power_w"].items():
+            power = sample["power_w"]
+            if all(rail in power for rail in RAILS):
+                power = {**power, "module_estimate": sum(power[rail] for rail in RAILS)}
+            for name, watts in power.items():
                 joules[name] += watts * overlap
                 covered[name] += overlap
                 peaks[name] = max(peaks[name], watts)
     result = {
         rail: {"average_w": joules[rail] / covered[rail], "peak_w": peaks[rail],
                "coverage_seconds": covered[rail]} if covered[rail] else None
-        for rail in RAILS
+        for rail in (*RAILS, "module_estimate")
     }
-    result["joules_per_inference"] = (
-        joules[RAILS[0]] / inference_count if inference_count and covered[RAILS[0]] else None
-    )
+    for name, rail in (("vin_sys_5v0", RAILS[0]), ("module", "module_estimate")):
+        result[f"{name}_joules_per_inference"] = (
+            joules[rail] / inference_count if inference_count and covered[rail] else None
+        )
     return result
 
 

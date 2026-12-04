@@ -34,7 +34,19 @@ class DeploymentSummaryTests(unittest.TestCase):
         report = summarize_power(samples, [(0.75, 1.5)], 2)
         self.assertEqual(report[rail]["peak_w"], 30)
         self.assertAlmostEqual(report[rail]["average_w"], (20 * 0.25 + 30 * 0.5) / 0.75)
-        self.assertAlmostEqual(report["joules_per_inference"], 10)
+        self.assertAlmostEqual(report["vin_sys_5v0_joules_per_inference"], 10)
+        self.assertIsNone(report["module_joules_per_inference"])
+
+    def test_module_estimate_sums_simultaneous_rails_without_double_counting(self):
+        samples = [
+            {"time": 0, "power_w": {"VIN_SYS_5V0": 9, "VDD_GPU_SOC": 41, "VDD_CPU_CV": 1,
+                                    "VDDQ_VDD2_1V8AO": 4}},
+            {"time": 0.5, "power_w": {"VIN_SYS_5V0": 10, "VDD_GPU_SOC": 30, "VDD_CPU_CV": 2}},
+        ]
+        report = summarize_power(samples, [(0, 1)], 2)
+        self.assertEqual(report["module_estimate"]["average_w"], 46.5)
+        self.assertEqual(report["module_estimate"]["peak_w"], 51)
+        self.assertEqual(report["module_joules_per_inference"], 23.25)
 
     def test_sustained_trend_compares_disjoint_time_windows(self):
         blocks = [{"end": stamp, "end_to_end_ms": values} for stamp, values in [
