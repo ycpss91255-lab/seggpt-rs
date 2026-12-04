@@ -4,6 +4,8 @@
 
 既有 runtime 與 http-runtime 映像動態載入 ONNX Runtime GPU 1.31.1 的 `libonnxruntime.so`。CPU 路徑直接用 ORT 內建的 CPU EP，無需註冊 CUDA 或 TensorRT，也無需把 GPU 裝置或驅動程式掛進容器。部署延遲取決於 CPU、prompt 數及可用的記憶體。
 
+另以空的 tmpfs 覆蓋容器的 `/opt/seggpt/cuda` 與 `/opt/seggpt/trt`，將動態庫搜尋路徑限於 `/opt/seggpt/ort`。`--ep cpu` 仍可輸出 PNG。以同一環境執行 `--ep cuda` 時，ORT 在載入 CUDA EP 時回報 `libcublasLt.so.13: cannot open shared object file`。
+
 ## CLI 與 HTTP
 
 讓 `MODEL_DIR` 指向含有 `instance_n2.onnx` 的模型目錄，`TESTSET` 指向下列 hmbb PNG 所在目錄，`OUTPUT` 指向可寫的輸出目錄。
@@ -50,9 +52,13 @@ Recipe 建置既有 runtime，執行 `seggpt_rs --ep cpu` 產出 `output/rust-cp
 
 ## 實測延遲
 
-AMD Ryzen 9 5950X（16 核心、32 執行緒）、WSL2、ORT 1.31.1。量測使用 `--network none` 的容器，無 GPU 裝置掛載。以下是 N=1 和 N=2 各一個代表案例，兩張 CPU mask 與 PyTorch FP32 golden 的像素一致率及 IoU 均為 1.0。
+AMD Ryzen 9 5950X（16 核心、32 執行緒）、WSL2、ORT 1.31.1。CPU 使用 ORT 預設執行緒設定，在 `--network none` 且無 GPU 裝置的容器執行。量測期間未另外啟動 CPU 負載容器。資料涵蓋 35 個 DAVIS 案例與 1 個 hmbb，各案例暖機 3 次後量測 10 次。CUDA FP32 欄位沿用已有的 CUDA 基準。各 N 使用該組全部樣本統計，延遲單位為秒，依序列出中位數（p10–p90）。
 
-| 案例 | N | 純推論中位數（p10–p90） | 端到端中位數（p10–p90） |
-| --- | ---: | ---: | ---: |
-| `bike-packing-n1` | 1 | 14.530 秒（9.434–19.679） | 14.557 秒（9.447–19.707） |
-| `hmbb` | 2 | 18.426 秒（13.186–24.363） | 18.443 秒（13.202–24.383） |
+| N | EP | 案例數 | 純推論 | 端到端 |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | CPU | 30 | 4.499（4.200–4.972） | 4.511（4.212–4.984） |
+| 1 | CUDA FP32 | 30 | 0.115（0.111–0.124） | 0.122（0.118–0.132） |
+| 2 | CPU | 6 | 9.118（8.786–9.539） | 9.134（8.806–9.556） |
+| 2 | CUDA FP32 | 6 | 0.247（0.229–0.336） | 0.258（0.239–0.350） |
+
+CPU 有 36/36 個案例達到 PyTorch FP32 golden 的遮罩像素一致率門檻 0.999。hmbb 對 GT 的 IoU 為 0.9383830455259027。
