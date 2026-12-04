@@ -4,7 +4,11 @@ version = "0.1.0"
 edition = "2021"
 default-run = "seggpt_rs"
 
+[features]
+default = ["ort/api-31"]
+jetson = ["ort/api-24"]
+
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "tensorrt", "api-31"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "tensorrt"] }
 serde_json = "1"
