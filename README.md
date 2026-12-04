@@ -14,7 +14,7 @@ Three layers, each builds on the previous:
 |---|---|---|
 | Layer 1 | `src/seggpt/runtime/` | Kernel — SegGPT model + service code (stateful `target` / `prompt` / `reset`). Internal, not exposed. |
 | Layer 2 | `src/seggpt/api/` | Stable Python API: `SegGPTBackend.infer(target, refs, masks)` -> raw `{mask, class_id, inference_latency_ms, gpu_mem_mb}`. Stateless one-shot. The entry point downstream consumers import. |
-| Layer 3 | `src/seggpt/server/` | FastAPI HTTP wrapper around Layer 2 for external clients and interactive testing. |
+| Layer 3 | `rust/seggpt_rs/src/bin/seggpt-http.rs` | Rust HTTP service for external clients. |
 
 ## Quick Start
 
@@ -53,14 +53,28 @@ Precision (`SEGGPT_PRECISION`, read once when the service starts):
 
 Anything else (including `fp16`, tracked in #12) raises at startup.
 
-HTTP (Layer 3):
+HTTP (Layer 3)
+
+Build and start the HTTP runtime with the CUDA model directory mounted at `/models`. This example loads `instance_n2.onnx` for the two-reference `hmbb` testset case. On WSL2 with rootless Docker, use `--device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro` in place of `--gpus all`.
 
 ```bash
-curl -X POST http://localhost:8888/infer \
-     -F target=@target.png \
-     -F refs=@ref1.png -F refs=@ref2.png \
-     -F masks=@mask1.png -F masks=@mask2.png
+docker build --target http-runtime -t seggpt-http:local rust
+docker run --rm --name seggpt-http --gpus all -p 127.0.0.1:8888:8888 \
+    -v "$MODEL_DIR:/models:ro" seggpt-http:local /models instance 2
 ```
+
+In another terminal, set `TESTSET` to the directory containing the testset PNGs.
+
+```bash
+curl --fail-with-body --silent --show-error http://localhost:8888/healthz
+curl --fail-with-body --silent --show-error http://localhost:8888/infer \
+    -F "target=@$TESTSET/hmbb_3.png" \
+    -F "refs=@$TESTSET/hmbb_1.png" -F "refs=@$TESTSET/hmbb_2.png" \
+    -F "masks=@$TESTSET/hmbb_1_mask.png" -F "masks=@$TESTSET/hmbb_2_mask.png" \
+    -o http-mask.json
+```
+
+See the [HTTP API and pixel comparison instructions](doc/rust-http.md).
 
 ## Repository Layout
 
@@ -76,7 +90,7 @@ seggpt/
 │   └── seggpt/                  Python package (installed as `seggpt`)
 │       ├── runtime/             Layer 1 kernel (ported SegGPT model + service)
 │       ├── api/                 Layer 2 Python API (stable contract)
-│       └── server/              Layer 3 FastAPI HTTP wrapper
+│       └── server/              Python server placeholder
 ├── third_party/
 │   └── detectron2/              detectron2 v0.6 (git subtree)
 ├── test/

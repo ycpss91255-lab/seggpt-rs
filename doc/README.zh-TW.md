@@ -14,7 +14,7 @@ SegGPT visual prompt 分割 backend。給定一張 target image 與一組以上�
 |---|---|---|
 | Layer 1 | `src/seggpt/runtime/` | Kernel — SegGPT model + service code（stateful `target` / `prompt` / `reset`）。內部用，不對外暴露。 |
 | Layer 2 | `src/seggpt/api/` | 穩定 Python API：`SegGPTBackend.infer(target, refs, masks)` -> raw `{mask, class_id, inference_latency_ms, gpu_mem_mb}`。Stateless one-shot。下游 consumer 應該 import 的入口。 |
-| Layer 3 | `src/seggpt/server/` | FastAPI HTTP wrapper，包 Layer 2 給外部 client / 互動式測試用。 |
+| Layer 3 | `rust/seggpt_rs/src/bin/seggpt-http.rs` | 供外部用戶端呼叫的 Rust HTTP 服務。 |
 
 ## Quick Start
 
@@ -38,7 +38,7 @@ result = backend.infer(target_image, reference_images, reference_masks)
 # {'mask': ndarray (C,H,W), 'class_id': ndarray, 'inference_latency_ms': float, 'gpu_mem_mb': float}
 ```
 
-走 HTTP（Layer 3）：
+走 HTTP（Layer 3），啟動方式見 [HTTP API](rust-http.md)：
 
 ```bash
 curl -X POST http://localhost:8888/infer \
@@ -61,7 +61,7 @@ seggpt/
 │   └── seggpt/                  Python package（安裝為 `seggpt`）
 │       ├── runtime/             Layer 1 kernel（移植自舊 SegGPT model + service）
 │       ├── api/                 Layer 2 Python API（穩定契約）
-│       └── server/              Layer 3 FastAPI HTTP wrapper
+│       └── server/              Python server 預留目錄
 ├── third_party/
 │   └── detectron2/              detectron2 v0.6（git subtree）
 ├── test/

@@ -14,7 +14,7 @@ SegGPT visual prompt セグメンテーション backend。target image と 1 �
 |---|---|---|
 | Layer 1 | `src/seggpt/runtime/` | カーネル — SegGPT model + service code（stateful `target` / `prompt` / `reset`）。内部利用、外部に露出しない。 |
 | Layer 2 | `src/seggpt/api/` | 安定した Python API: `SegGPTBackend.infer(target, refs, masks)` -> raw `{mask, class_id, inference_latency_ms, gpu_mem_mb}`。Stateless one-shot。下流 consumer が import すべきエントリポイント。 |
-| Layer 3 | `src/seggpt/server/` | FastAPI HTTP wrapper、Layer 2 を包む。外部 client や対話的テスト用。 |
+| Layer 3 | `rust/seggpt_rs/src/bin/seggpt-http.rs` | 外部クライアント向けの Rust HTTP サービス。 |
 
 ## Quick Start
 
@@ -38,7 +38,7 @@ result = backend.infer(target_image, reference_images, reference_masks)
 # {'mask': ndarray (C,H,W), 'class_id': ndarray, 'inference_latency_ms': float, 'gpu_mem_mb': float}
 ```
 
-HTTP（Layer 3）:
+HTTP（Layer 3）の起動方法は [HTTP API](rust-http.md) を参照。
 
 ```bash
 curl -X POST http://localhost:8888/infer \
@@ -61,7 +61,7 @@ seggpt/
 │   └── seggpt/                  Python package（`seggpt` として install）
 │       ├── runtime/             Layer 1 kernel（旧 SegGPT model + service から移植）
 │       ├── api/                 Layer 2 Python API（安定契約）
-│       └── server/              Layer 3 FastAPI HTTP wrapper
+│       └── server/              Python server の予約ディレクトリ
 ├── third_party/
 │   └── detectron2/              detectron2 v0.6（git subtree）
 ├── test/
