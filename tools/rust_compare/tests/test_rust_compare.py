@@ -92,6 +92,44 @@ class CompareTest(unittest.TestCase):
             report = root / "rust-cpu-compare/bike-packing-n1/summary.json"
             self.assertEqual(set(json.loads(report.read_text())["cases"]), {"bike-packing-n1"})
 
+    def test_cpu_acceptance_fails_below_agreement_threshold(self):
+        with TemporaryDirectory(dir="/ws/.cache") as directory:
+            root = Path(directory)
+            (root / "cases.json").write_text(json.dumps([
+                {"id": case_id, "gt": "gt.png", "refs": [{}]}
+                for case_id in ("cpu-low", "cpu-lower", "at-threshold")
+            ]))
+            mask = np.ones((1, 1000), dtype=bool)
+            pred = np.zeros((3, 448, 448))
+            rust_timing = {"session_ms": [2] * 10, "end_to_end_ms": [3] * 10}
+
+            def load(variant, case_id):
+                if variant == "torch-fp32":
+                    return mask, pred, {"end_to_end_ms": [1] * 10}
+                observed = mask.copy()
+                differences = {"cpu-low": 2, "cpu-lower": 3, "at-threshold": 1}
+                count = differences[case_id] if variant == "rust-cpu" else 3
+                observed[0, :count] = False
+                return observed, pred, rust_timing
+
+            with patch.object(compare, "DATA", root), patch.object(compare, "OUTPUT", root), \
+                    patch.object(compare, "load_result", side_effect=load), \
+                    patch.object(compare, "read_image", return_value=mask), \
+                    patch.object(compare, "expected_preproc", return_value={}):
+                with self.assertRaises(SystemExit) as failure:
+                    compare.main(["--cpu"])
+                self.assertIn("cpu-low", str(failure.exception))
+                self.assertIn("0.998", str(failure.exception))
+                self.assertIn("cpu-lower", str(failure.exception))
+                self.assertIn("0.997", str(failure.exception))
+                self.assertNotIn("at-threshold", str(failure.exception))
+                compare.main(["--cpu", "--case", "at-threshold"])
+
+            summary = root / "rust-cpu-compare"
+            self.assertTrue((summary / "summary.md").is_file())
+            report = json.loads((summary / "summary.json").read_text())
+            self.assertEqual(report["groups"]["1"]["rust-cpu"]["agreement_pass_count"], 1)
+
     def test_rgb_differences_count_pixels(self):
         expected = np.zeros((1, 2, 3), dtype=np.uint8)
         observed = expected.copy()

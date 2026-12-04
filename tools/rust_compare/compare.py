@@ -265,6 +265,16 @@ def main(argv=None):
     (directory / "summary.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     (directory / "summary.md").write_text(markdown(report))
 
+    if args.cpu:
+        failures = [
+            f"{case_id}: {result['agreement']}"
+            for case_id, row in rows.items()
+            for variant, result in row["variants"].items()
+            if variant == "rust-cpu" and not result["agreement_pass"]
+        ]
+        if failures:
+            raise SystemExit(f"rust-cpu 像素一致率低於 {THRESHOLD}：\n" + "\n".join(failures))
+
 
 if __name__ == "__main__":
     main()
