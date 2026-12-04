@@ -40,11 +40,15 @@ result = backend.infer(target_image, reference_images, reference_masks)
 
 走 HTTP（Layer 3），启动方式见 [HTTP API](rust-http.md)：
 
+将 `TESTSET` 设为包含 hmbb PNG 的测试集目录，并以 `instance 2` 启动服务。
+
 ```bash
-curl -X POST http://localhost:8888/infer \
-     -F target=@target.png \
-     -F refs=@ref1.png -F refs=@ref2.png \
-     -F masks=@mask1.png -F masks=@mask2.png
+curl --fail-with-body --silent --show-error http://localhost:8888/healthz
+curl --fail-with-body --silent --show-error http://localhost:8888/infer \
+    -F "target=@$TESTSET/hmbb_3.png" \
+    -F "refs=@$TESTSET/hmbb_1.png" -F "refs=@$TESTSET/hmbb_2.png" \
+    -F "masks=@$TESTSET/hmbb_1_mask.png" -F "masks=@$TESTSET/hmbb_2_mask.png" \
+    -o http-mask.json
 ```
 
 ## 目录结构

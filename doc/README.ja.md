@@ -40,11 +40,15 @@ result = backend.infer(target_image, reference_images, reference_masks)
 
 HTTP（Layer 3）の起動方法は [HTTP API](rust-http.md) を参照。
 
+`TESTSET` を hmbb PNG を含むテストセットのディレクトリに設定し、`instance 2` でサービスを起動します。
+
 ```bash
-curl -X POST http://localhost:8888/infer \
-     -F target=@target.png \
-     -F refs=@ref1.png -F refs=@ref2.png \
-     -F masks=@mask1.png -F masks=@mask2.png
+curl --fail-with-body --silent --show-error http://localhost:8888/healthz
+curl --fail-with-body --silent --show-error http://localhost:8888/infer \
+    -F "target=@$TESTSET/hmbb_3.png" \
+    -F "refs=@$TESTSET/hmbb_1.png" -F "refs=@$TESTSET/hmbb_2.png" \
+    -F "masks=@$TESTSET/hmbb_1_mask.png" -F "masks=@$TESTSET/hmbb_2_mask.png" \
+    -o http-mask.json
 ```
 
 ## ディレクトリ構造
