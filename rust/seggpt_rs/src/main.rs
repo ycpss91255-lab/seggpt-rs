@@ -143,7 +143,12 @@ fn parse_ep(name: &str) -> Result<Provider> {
     }
 }
 
-fn tensorrt_provider(provider: &str, n: usize, detailed_log: bool) -> (&'static str, ep::TensorRT) {
+fn tensorrt_provider(
+    provider: &str,
+    n: usize,
+    detailed_log: bool,
+    profile: Option<&str>,
+) -> Result<(&'static str, ep::TensorRT)> {
     let layernorm = provider == "tensorrt-fp16-layernorm";
     let fp16 = layernorm || provider == "tensorrt-fp16";
     let cache = match provider {
@@ -159,10 +164,16 @@ fn tensorrt_provider(provider: &str, n: usize, detailed_log: bool) -> (&'static 
         .with_engine_cache_path(cache)
         .with_engine_cache_prefix(format!("seggpt_n{n}"));
     let options = if cfg!(feature = "jetson") && matches!(provider, "tensorrt" | "tensorrt-only") {
-        // 限制 Orin 上 FP32 engine 建置的 tactic 搜尋與工作區。
-        options
-            .with_builder_optimization_level(0)
-            .with_max_workspace_size(2 * 1024 * 1024 * 1024)
+        match profile {
+            Some("default") => options,
+            None | Some("level0") => options
+                .with_builder_optimization_level(0)
+                .with_max_workspace_size(2 * 1024 * 1024 * 1024),
+            Some("level3") => options
+                .with_builder_optimization_level(3)
+                .with_max_workspace_size(2 * 1024 * 1024 * 1024),
+            Some(other) => return Err(format!("未知的 SEGGPT_JETSON_TRT_PROFILE：{other}").into()),
+        }
     } else {
         options
     };
@@ -171,7 +182,7 @@ fn tensorrt_provider(provider: &str, n: usize, detailed_log: bool) -> (&'static 
     } else {
         options
     };
-    (cache, options)
+    Ok((cache, options))
 }
 
 fn resolve_model_path(kind: Provider, directory: Option<&Path>, n: usize) -> Result<PathBuf> {
@@ -193,7 +204,9 @@ fn create_session(
 ) -> Result<Session> {
     let kind = parse_ep(provider)?;
     let providers = if !matches!(kind, Provider::Cuda | Provider::CudaTf32) {
-        let (cache, options) = tensorrt_provider(provider, n, profile.is_some());
+        let jetson_profile = std::env::var("SEGGPT_JETSON_TRT_PROFILE").ok();
+        let (cache, options) =
+            tensorrt_provider(provider, n, profile.is_some(), jetson_profile.as_deref())?;
         let cache = engine_cache.unwrap_or_else(|| Path::new(cache));
         fs::create_dir_all(cache)?;
         let options = options.with_engine_cache_path(cache.to_string_lossy());
@@ -405,8 +418,8 @@ mod tests {
 
     #[test]
     fn tensorrt_fp16_sets_provider_option_and_uses_separate_engine_cache() {
-        let (fp32_cache, fp32) = tensorrt_provider("tensorrt", 1, false);
-        let (fp16_cache, fp16) = tensorrt_provider("tensorrt-fp16", 1, false);
+        let (fp32_cache, fp32) = tensorrt_provider("tensorrt", 1, false, None).unwrap();
+        let (fp16_cache, fp16) = tensorrt_provider("tensorrt-fp16", 1, false, None).unwrap();
         let fp32 = format!("{fp32:?}");
         let fp16 = format!("{fp16:?}");
         assert!(fp32.contains(r#""trt_fp16_enable": "false""#), "{fp32}");
@@ -419,7 +432,7 @@ mod tests {
 
     #[test]
     fn jetson_tensorrt_bounds_the_fp32_engine_builder() {
-        let (_, options) = tensorrt_provider("tensorrt", 1, false);
+        let (_, options) = tensorrt_provider("tensorrt", 1, false, None).unwrap();
         let options = format!("{options:?}");
         if cfg!(feature = "jetson") {
             assert!(
@@ -434,6 +447,29 @@ mod tests {
             assert!(!options.contains("trt_builder_optimization_level"));
             assert!(!options.contains("trt_max_workspace_size"));
         }
+    }
+
+    #[cfg(feature = "jetson")]
+    #[test]
+    fn selects_experimental_tensorrt_profiles() {
+        let default = format!(
+            "{:?}",
+            tensorrt_provider("tensorrt", 1, false, Some("default"))
+                .unwrap()
+                .1
+        );
+        assert!(!default.contains("trt_builder_optimization_level"));
+        assert!(!default.contains("trt_max_workspace_size"));
+
+        let level3 = format!(
+            "{:?}",
+            tensorrt_provider("tensorrt", 1, false, Some("level3"))
+                .unwrap()
+                .1
+        );
+        assert!(level3.contains(r#""trt_builder_optimization_level": "3""#));
+        assert!(level3.contains(r#""trt_max_workspace_size": "2147483648""#));
+        assert!(tensorrt_provider("tensorrt", 1, false, Some("bogus")).is_err());
     }
 
     #[test]
@@ -478,12 +514,18 @@ mod precision_tests {
 
     #[test]
     fn sets_layernorm_fallback_and_separates_engine_caches() {
-        let (cache, options) = tensorrt_provider("tensorrt-fp16-layernorm", 1, false);
-        assert_ne!(cache, tensorrt_provider("tensorrt-fp16", 1, false).0);
+        let (cache, options) =
+            tensorrt_provider("tensorrt-fp16-layernorm", 1, false, None).unwrap();
+        assert_ne!(
+            cache,
+            tensorrt_provider("tensorrt-fp16", 1, false, None)
+                .unwrap()
+                .0
+        );
         let options = format!("{options:?}");
         assert!(options.contains(r#""trt_fp16_enable": "true""#));
         assert!(options.contains(r#""trt_layer_norm_fp32_fallback": "true""#));
-        let (_, mixed) = tensorrt_provider("tensorrt-mixed", 1, false);
+        let (_, mixed) = tensorrt_provider("tensorrt-mixed", 1, false, None).unwrap();
         assert!(format!("{mixed:?}").contains(r#""trt_fp16_enable": "false""#));
     }
 }
