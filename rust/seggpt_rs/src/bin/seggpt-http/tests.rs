@@ -245,3 +245,48 @@ async fn rejects_body_over_32_mib() {
         json!({"error": "無法讀取 multipart 請求"})
     );
 }
+
+#[tokio::test]
+async fn rejects_concurrent_inference_and_keeps_health_ready() {
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let mut started = Some(started);
+    let app = router(Box::new(move |_| {
+        started.take().unwrap().send(()).unwrap();
+        let _ = blocked.recv_timeout(std::time::Duration::from_secs(5));
+        Ok(Inference {
+            mask: vec![],
+            shape: [0, 1, 1],
+            class_id: vec![],
+            inference_latency_ms: 0.0,
+            gpu_mem_mb: 0.0,
+        })
+    }));
+    let input = png(255);
+    let fields = [
+        ("target", input.as_slice()),
+        ("refs", &input),
+        ("masks", &input),
+    ];
+    let first = tokio::spawn(app.clone().oneshot(multipart_request(&fields)));
+    waiting.await.unwrap();
+
+    let busy = app
+        .clone()
+        .oneshot(multipart_request(&fields))
+        .await
+        .unwrap();
+    let health = app
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert_eq!(health.status(), StatusCode::OK);
+    assert_eq!(json_body(health).await, json!({"status": "ok"}));
+    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        json_body(busy).await,
+        json!({"error": "服務忙碌，請稍後重試"})
+    );
+}
