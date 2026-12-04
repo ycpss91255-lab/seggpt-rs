@@ -1,26 +1,105 @@
 use super::*;
-use axum::body::{to_bytes, Body};
-use axum::http::Request;
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+    response::Response,
+};
+use serde_json::Value;
 use tower::ServiceExt;
+
+async fn request(method: &str, path: &str, content_type: &str, body: Vec<u8>) -> Response {
+    router(Box::new(|prompt| {
+        let decoded = Decoded::from_prompt(&prompt)?;
+        let class_id = if prompt.mode == Mode::Semantic {
+            assert_eq!(decoded.refs[0].bytes, [1; 3]);
+            assert_eq!(decoded.refs[1].bytes, [2; 3]);
+            assert_eq!(decoded.masks[0].bytes, [1]);
+            assert_eq!(decoded.masks[1].bytes, [2]);
+            {
+                let ids = prompt.ids.unwrap();
+                assert_eq!(ids, [vec![0], vec![1]]);
+                ids.into_iter().flatten().collect()
+            }
+        } else {
+            vec![0]
+        };
+        Ok(Inference {
+            mask: vec![true; class_id.len()],
+            shape: [class_id.len(), 1, 1],
+            class_id,
+            inference_latency_ms: 1.25,
+            gpu_mem_mb: 2.5,
+        })
+    }))
+    .oneshot(
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", content_type)
+            .body(Body::from(body))
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn json_body(response: Response) -> Value {
+    assert_eq!(response.headers()["content-type"], "application/json");
+    serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn png(value: u8) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::GrayImage::from_pixel(1, 1, image::Luma([value]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+async fn multipart(fields: &[(&str, &[u8])]) -> Response {
+    let mut body = Vec::new();
+    for (name, bytes) in fields {
+        body.extend(
+            format!("--fixture\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n").bytes(),
+        );
+        body.extend(*bytes);
+        body.extend(b"\r\n");
+    }
+    body.extend(b"--fixture--\r\n");
+    request(
+        "POST",
+        "/infer",
+        "multipart/form-data; boundary=fixture",
+        body,
+    )
+    .await
+}
 
 #[tokio::test]
 async fn health_route() {
-    let app = router();
-    let response = app
-        .clone()
-        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let response = request("GET", "/healthz", "", vec![]).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "application/json");
-    let body = to_bytes(response.into_body(), 1024).await.unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        json!({"status": "ok"})
-    );
-    let response = app
-        .oneshot(Request::post("/infer").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(json_body(response).await, json!({"status": "ok"}));
+}
+
+#[tokio::test]
+async fn multipart_preserves_repeated_pairs() {
+    let first = png(1);
+    let second = png(2);
+    let response = multipart(&[
+        ("target", &first),
+        ("refs", &first),
+        ("refs", &second),
+        ("masks", &first),
+        ("masks", &second),
+        ("mode", b"semantic"),
+        ("class_id", b"[[0],[1]]"),
+    ])
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
