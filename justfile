@@ -1,6 +1,18 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 tools := "tools/deploy_quant"
+http_image := "seggpt-http:local"
+
+build *flags:
+    docker build -t {{http_image}} rust {{flags}}
+
+[positional-arguments]
+run *models:
+    model_dir=$(realpath -e -- "${MODEL_DIR:-models}"); \
+        docker run --rm --gpus all -p 127.0.0.1:8888:8888 \
+            --mount "type=bind,src=$model_dir,dst=/models,readonly" {{http_image}} /models "$@"
+
+test: rust-runtime-test
 
 deploy-quant-test:
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={{tools}} python3 -m unittest discover -s {{tools}}/tests
