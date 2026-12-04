@@ -115,6 +115,7 @@ fn write_f32(path: &Path, values: &[f32]) -> Result<()> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Provider {
+    Cpu,
     Cuda,
     CudaTf32,
     TensorRt,
@@ -132,6 +133,7 @@ impl Provider {
 
 fn parse_ep(name: &str) -> Result<Provider> {
     match name {
+        "cpu" => Ok(Provider::Cpu),
         "cuda" => Ok(Provider::Cuda),
         "cuda-tf32" => Ok(Provider::CudaTf32),
         "tensorrt" => Ok(Provider::TensorRt),
@@ -203,7 +205,9 @@ fn create_session(
     engine_cache: Option<&Path>,
 ) -> Result<Session> {
     let kind = parse_ep(provider)?;
-    let providers = if !matches!(kind, Provider::Cuda | Provider::CudaTf32) {
+    let providers = if kind == Provider::Cpu {
+        Vec::new()
+    } else if !matches!(kind, Provider::Cuda | Provider::CudaTf32) {
         let jetson_profile = std::env::var("SEGGPT_JETSON_TRT_PROFILE").ok();
         let (cache, options) =
             tensorrt_provider(provider, n, profile.is_some(), jetson_profile.as_deref())?;
@@ -226,9 +230,12 @@ fn create_session(
             .error_on_failure()]
     };
     let path = resolve_model_path(kind, model_dir, n)?;
-    let mut builder = Session::builder(environment)?
-        .with_config_entry("session.disable_cpu_ep_fallback", "1")
-        .map_err(|error| error.to_string())?;
+    let mut builder = Session::builder(environment)?;
+    if kind != Provider::Cpu {
+        builder = builder
+            .with_config_entry("session.disable_cpu_ep_fallback", "1")
+            .map_err(|error| error.to_string())?;
+    }
     if let Some(profile) = profile {
         let mut prefix = profile.as_os_str().to_os_string();
         prefix.push(format!("-n{n}"));
@@ -330,7 +337,7 @@ fn main() -> Result<()> {
         }
     }
     match provider.as_deref().map(parse_ep).transpose()? {
-        Some(Provider::Cuda | Provider::CudaTf32) => {}
+        Some(Provider::Cpu | Provider::Cuda | Provider::CudaTf32) => {}
         Some(kind) => {
             resolve_model_path(kind, model_dir.as_deref(), 1)?;
             std::env::set_var("NVIDIA_TF32_OVERRIDE", "0");
@@ -493,6 +500,11 @@ mod tests {
 #[cfg(test)]
 mod precision_tests {
     use super::{parse_ep, tensorrt_provider, Provider};
+
+    #[test]
+    fn parses_cpu_provider() {
+        assert_eq!(parse_ep("cpu").unwrap(), Provider::Cpu);
+    }
 
     #[test]
     fn parses_experimental_tensorrt_providers() {
