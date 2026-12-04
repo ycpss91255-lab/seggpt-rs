@@ -320,3 +320,31 @@ async fn inference_recovers_after_backend_panics() {
     let next = app.oneshot(multipart_request(&fields)).await.unwrap();
     assert_eq!(next.status(), StatusCode::OK);
 }
+
+#[tokio::test(start_paused = true)]
+async fn slow_upload_times_out_and_releases_admission() {
+    use std::{convert::Infallible, time::Duration};
+
+    let app = router(Box::new(|_| unreachable!()));
+    let upload = Request::post("/infer")
+        .header("content-type", "multipart/form-data; boundary=fixture")
+        .body(Body::from_stream(futures_util::stream::pending::<
+            Result<Bytes, Infallible>,
+        >()))
+        .unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(16), app.clone().oneshot(upload))
+        .await
+        .ok()
+        .map(Result::unwrap);
+    assert_eq!(
+        response.as_ref().map(Response::status),
+        Some(StatusCode::REQUEST_TIMEOUT)
+    );
+    assert_eq!(
+        json_body(response.unwrap()).await,
+        json!({"error": "上傳 multipart 逾時"})
+    );
+
+    let next = app.oneshot(multipart_request(&[])).await.unwrap();
+    assert_eq!(next.status(), StatusCode::BAD_REQUEST);
+}

@@ -207,7 +207,9 @@ async fn infer(
         .admission
         .try_acquire_owned()
         .map_err(|_| HttpError(StatusCode::TOO_MANY_REQUESTS, "服務忙碌，請稍後重試".into()))?;
-    let prompt = parse(form).await?;
+    let prompt = tokio::time::timeout(std::time::Duration::from_secs(15), parse(form))
+        .await
+        .map_err(|_| HttpError(StatusCode::REQUEST_TIMEOUT, "上傳 multipart 逾時".into()))??;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let mut backend = app.backend.lock().unwrap_or_else(|poisoned| {
