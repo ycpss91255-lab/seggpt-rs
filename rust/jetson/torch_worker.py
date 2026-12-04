@@ -13,7 +13,11 @@ def wait_for(event, expected):
 
 
 def main():
+    import common
     import torch_ref
+
+    if case_root := os.environ.get("SEGGPT_TESTSET"):
+        common.DATA = Path(case_root)
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n", type=int, required=True, choices=(1, 2))

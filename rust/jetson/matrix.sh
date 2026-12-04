@@ -5,8 +5,11 @@ checkout=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 workspace=$(realpath -- "${SEGGPT_JETSON_WORKSPACE:-$HOME/seggpt_rust_ws}")
 relative=$(realpath --relative-to="$workspace" "$checkout")
 conditions=${1:-AB}
+workload=${2:-matrix}
+seconds=${3:-600}
 [[ "$relative" != .. && "$relative" != ../* ]]
-[[ "$conditions" =~ ^(A|B|AB)$ ]]
+[[ "$conditions" =~ ^(A|B|AB)$ && "$workload" =~ ^(matrix|sustain)$ ]]
+[[ "$seconds" =~ ^[1-9][0-9]*$ ]]
 cd "$workspace"
 
 image=${SEGGPT_JETSON_IMAGE:-seggpt-jetson:i11}
@@ -63,7 +66,7 @@ sample_meminfo() {
 }
 
 record() (
-    local condition=$1 dest=$2 collector mem_collector
+    local condition=$1 dest=$2 collector mem_collector sensor_collector idle_start
     shift 2
     mkdir -p "$dest/before" "$dest/after"
     python3 "$checkout/rust/jetson/snapshot.py" "$condition" "$dest/before"
@@ -75,11 +78,18 @@ record() (
     collector=$!
     sample_meminfo > "$dest/meminfo-500ms.log" &
     mem_collector=$!
-    trap 'kill "$collector" "$mem_collector" 2>/dev/null || true; wait "$collector" "$mem_collector" 2>/dev/null || true' EXIT
+    python3 "$checkout/rust/jetson/sensors.py" > "$dest/sensors-500ms.jsonl" 2> "$dest/sensors.log" &
+    sensor_collector=$!
+    trap 'kill "$collector" "$mem_collector" "$sensor_collector" 2>/dev/null || true; wait "$collector" "$mem_collector" "$sensor_collector" 2>/dev/null || true' EXIT
     sleep 0.5
+    if [[ "$workload" == matrix ]]; then
+        idle_start=$(date +%s.%N)
+        sleep 15
+        printf '{"idle":[%s,%s]}\n' "$idle_start" "$(date +%s.%N)" > "$dest/phases.json"
+    fi
     "$@" > "$dest/run.log" 2>&1
     python3 "$checkout/rust/jetson/snapshot.py" "$condition" "$dest/after"
-    [[ -s "$dest/tegrastats-500ms.log" ]]
+    [[ -s "$dest/tegrastats-500ms.log" && -s "$dest/sensors-500ms.jsonl" ]]
 )
 
 run_rust() {
@@ -130,6 +140,25 @@ run_torch() {
     "${launch[@]}" "$tool_dir/torch_worker.py" --n "$n" --output "/ws/$dest/cases"
 }
 
+run_sustain() {
+    local mode=$1 dest=$2
+    if [[ "$mode" == torch-fp32 ]]; then
+        "${docker_gpu[@]}" -v "$workspace/models:/ws/model:ro" \
+            -e "PYTHONPATH=$tool_dir:$torch_path" -e SEGGPT_WORKSPACE=/ws -e PYTHONDONTWRITEBYTECODE=1 \
+            -e OMP_NUM_THREADS=4 -e SEGGPT_PRECISION=fp32 "$torch_image" env -u NVIDIA_TF32_OVERRIDE \
+            python3 "$tool_dir/sustain.py" "/ws/$dest" "$seconds" python3 "$tool_dir/torch_worker.py"
+    else
+        "${docker_gpu[@]}" "$image" python3 "$tool_dir/sustain.py" "/ws/$dest" "$seconds" \
+            "$runner" --ep "$mode" --model-dir /ws/cache/jetson-models --engine-cache "/ws/$dest/engines"
+    fi
+}
+
+summarize_deployment() {
+    local dest=$1
+    "${docker_gpu[@]}" "$image" python3 "$tool_dir/deployment_summary.py" "/ws/$dest" \
+        --sensor-stream "/ws/$dest/sensors-500ms.jsonl" > "$dest/deployment.json"
+}
+
 summarize() {
     local n=$1 dest=$2 cases=$3
     "${docker_gpu[@]}" -e "PYTHONPATH=$tool_dir" "$image" python3 -c '
@@ -153,28 +182,39 @@ run_condition() {
         wait_ack on "$restore_dir/request-on"
         cp cache/clocks/ack-on "$restore_dir/"
     fi
-    for profile in default level3; do
-        for n in 1 2; do
-            dest="$root/$condition/drop-$profile/n$n"
-            record "$condition" "$dest" attempt_drop "$n" "$dest" "$profile"
-            if [[ $(cat "$dest/status") == 0 ]]; then
-                summarize "$n" "$dest" "$dest/cases"
-            fi
-            printf '%s drop-%s N=%s %s\n' "$condition" "$profile" "$n" "$dest"
+    if [[ "$workload" == sustain ]]; then
+        for mode in cuda tensorrt torch-fp32; do
+            dest="$root/$condition/$mode/n1"
+            record "$condition" "$dest" run_sustain "$mode" "$dest"
+            summarize_deployment "$dest"
+            printf '%s sustained %s N=1 %s\n' "$condition" "$mode" "$dest"
         done
-    done
-    for mode in cuda tensorrt torch-fp32 torch-tf32; do
-        for n in 1 2; do
-            dest="$root/$condition/$mode/n$n"
-            cases="$dest/cases"
-            case "$mode" in
-                torch-*) record "$condition" "$dest" run_torch "${mode#torch-}" "$n" "$dest"; cases="$cases/$mode" ;;
-                *) record "$condition" "$dest" run_rust "$mode" "$n" "$dest" ;;
-            esac
-            summarize "$n" "$dest" "$cases"
-            printf '%s %s N=%s %s\n' "$condition" "$mode" "$n" "$dest"
+    else
+        for profile in default level3; do
+            for n in 1 2; do
+                dest="$root/$condition/drop-$profile/n$n"
+                record "$condition" "$dest" attempt_drop "$n" "$dest" "$profile"
+                if [[ $(cat "$dest/status") == 0 ]]; then
+                    summarize "$n" "$dest" "$dest/cases"
+                fi
+                summarize_deployment "$dest"
+                printf '%s drop-%s N=%s %s\n' "$condition" "$profile" "$n" "$dest"
+            done
         done
-    done
+        for mode in cuda tensorrt torch-fp32 torch-tf32; do
+            for n in 1 2; do
+                dest="$root/$condition/$mode/n$n"
+                cases="$dest/cases"
+                case "$mode" in
+                    torch-*) record "$condition" "$dest" run_torch "${mode#torch-}" "$n" "$dest"; cases="$cases/$mode" ;;
+                    *) record "$condition" "$dest" run_rust "$mode" "$n" "$dest" ;;
+                esac
+                summarize "$n" "$dest" "$cases"
+                summarize_deployment "$dest"
+                printf '%s %s N=%s %s\n' "$condition" "$mode" "$n" "$dest"
+            done
+        done
+    fi
     touch "$root/$condition/done"
     restore
     if [[ "$condition" == B ]]; then
