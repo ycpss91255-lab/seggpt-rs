@@ -30,23 +30,11 @@ def high_water(pid):
     return {"vm_hwm_kib": kib}
 
 
-def main():
+def run_measurement(command):
     from measure import measure
 
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("worker")
-    parser.add_argument("ep", choices=("cuda", "tensorrt", "tensorrt-only"))
-    parser.add_argument("case")
-    parser.add_argument("model_dir")
-    parser.add_argument("engine_cache")
-    args = parser.parse_args()
-
-    os.environ["NVIDIA_TF32_OVERRIDE"] = "0"
     total, available = memory()
-    result = measure(
-        [args.worker, args.ep, args.case, args.model_dir, args.engine_cache],
-        timeout=1800, sample_gpu=system_used_mib, snapshot_rss=high_water,
-    )
+    result = measure(command, timeout=1800, sample_gpu=system_used_mib, snapshot_rss=high_water)
     first = result["first_inference_seconds"]
     inference = result["inference_seconds"]
     print(json.dumps({
@@ -61,6 +49,20 @@ def main():
         "system_available_idle_mib": total - result["idle_gpu_mib"],
         "system_available_min_during_inference_mib": total - result["inference_peak_gpu_mib"],
     }, indent=2))
+
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("worker")
+    parser.add_argument("ep", choices=("cuda", "tensorrt", "tensorrt-only"))
+    parser.add_argument("case")
+    parser.add_argument("model_dir")
+    parser.add_argument("engine_cache")
+    args = parser.parse_args()
+
+    os.environ["NVIDIA_TF32_OVERRIDE"] = "0"
+    run_measurement([args.worker, args.ep, args.case, args.model_dir, args.engine_cache])
 
 
 if __name__ == "__main__":
