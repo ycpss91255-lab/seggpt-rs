@@ -8,7 +8,7 @@ conditions=${1:-AB}
 workload=${2:-matrix}
 seconds=${3:-600}
 [[ "$relative" != .. && "$relative" != ../* ]]
-[[ "$conditions" =~ ^(A|B|AB)$ && "$workload" =~ ^(matrix|sustain)$ ]]
+[[ "$conditions" =~ ^(A|B|AB)$ && "$workload" =~ ^(matrix|sustain|sustain-prebuilt)$ ]]
 [[ "$seconds" =~ ^[1-9][0-9]*$ ]]
 cd "$workspace"
 
@@ -140,9 +140,24 @@ run_torch() {
     "${launch[@]}" "$tool_dir/torch_worker.py" --n "$n" --output "/ws/$dest/cases"
 }
 
+prebuilt_cache() {
+    local origin=$1
+    grep -qiE '^after(:|[[:space:]]|$)' "$origin/ack-dropcaches" || return
+    [[ -n $(find "$origin/engines" -maxdepth 1 -type f -name '*.engine' -size +0c -print -quit) ]] || return
+    printf '%s/engines\n' "$origin"
+}
+
 run_sustain() {
     local mode=$1 dest=$2
-    if [[ "$mode" == torch-fp32 ]]; then
+    if [[ "$mode" == drop-default ]]; then
+        cp "$prebuilt_dir/ack-dropcaches" "$dest/engine-origin-ack-dropcaches"
+        find "$prebuilt_engines" -name '*.engine' -printf '%f %s\n' > "$dest/engine-bytes-reused.txt"
+        printf '%s\n' "$prebuilt_dir" > "$dest/engine-origin.txt"
+        "${docker_gpu[@]}" -v "$workspace/$prebuilt_engines:/ws/$prebuilt_engines:ro" \
+            -e SEGGPT_JETSON_TRT_PROFILE=default "$image" \
+            python3 "$tool_dir/sustain.py" "/ws/$dest" "$seconds" \
+            "$runner" --ep tensorrt --model-dir /ws/cache/jetson-models --engine-cache "/ws/$prebuilt_engines"
+    elif [[ "$mode" == torch-fp32 ]]; then
         "${docker_gpu[@]}" -v "$workspace/models:/ws/model:ro" \
             -e "PYTHONPATH=$tool_dir:$torch_path" -e SEGGPT_WORKSPACE=/ws -e PYTHONDONTWRITEBYTECODE=1 \
             -e OMP_NUM_THREADS=4 -e SEGGPT_PRECISION=fp32 "$torch_image" env -u NVIDIA_TF32_OVERRIDE \
@@ -182,8 +197,10 @@ run_condition() {
         wait_ack on "$restore_dir/request-on"
         cp cache/clocks/ack-on "$restore_dir/"
     fi
-    if [[ "$workload" == sustain ]]; then
-        for mode in cuda tensorrt torch-fp32; do
+    if [[ "$workload" != matrix ]]; then
+        local -a modes=(cuda tensorrt torch-fp32)
+        if [[ "$workload" == sustain-prebuilt ]]; then modes=(drop-default); fi
+        for mode in "${modes[@]}"; do
             dest="$root/$condition/$mode/n1"
             record "$condition" "$dest" run_sustain "$mode" "$dest"
             summarize_deployment "$dest"
@@ -224,5 +241,10 @@ run_condition() {
     fi
 }
 
+if [[ "$workload" == sustain-prebuilt ]]; then
+    prebuilt_dir=$(realpath --relative-to="$workspace" "${SEGGPT_JETSON_PREBUILT_RESULTS:?須指定現有 engine 結果目錄}")
+    [[ "$prebuilt_dir" != .. && "$prebuilt_dir" != ../* ]]
+    prebuilt_engines=$(prebuilt_cache "$prebuilt_dir")
+fi
 if [[ "$conditions" == *A* ]]; then run_condition A; fi
 if [[ "$conditions" == *B* ]]; then run_condition B; fi
