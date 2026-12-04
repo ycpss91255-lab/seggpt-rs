@@ -1,137 +1,66 @@
-# seggpt
+# seggpt-rs
 
 **[English](README.md)** | **[繁體中文](doc/README.zh-TW.md)** | **[简体中文](doc/README.zh-CN.md)** | **[日本語](doc/README.ja.md)**
 
-SegGPT visual prompt segmentation backend. Given a target image and one or more `(reference_image, reference_mask)` pairs, returns a raw mask through a stable Python API or an HTTP wrapper. Uses ViT-Large weights from BAAI SegGPT.
-
-This repository ships only raw inference. Quality judgement, bbox computation, RLE encoding, and status codes are responsibilities of downstream consumers.
-
 ## Architecture
 
-Three layers, each builds on the previous:
-
-| Layer | Path | Role |
-|---|---|---|
-| Layer 1 | `src/seggpt/runtime/` | Kernel — SegGPT model + service code (stateful `target` / `prompt` / `reset`). Internal, not exposed. |
-| Layer 2 | `src/seggpt/api/` | Stable Python API: `SegGPTBackend.infer(target, refs, masks)` -> raw `{mask, class_id, inference_latency_ms, gpu_mem_mb}`. Stateless one-shot. The entry point downstream consumers import. |
-| Layer 3 | `rust/seggpt_rs/src/bin/seggpt-http.rs` | Rust HTTP service for external clients. |
+SegGPT segments a target image using one or more reference images and their masks. Export the BAAI SegGPT ViT-Large checkpoint to ONNX for each mode and reference count. The Rust runtime handles preprocessing and postprocessing and uses ONNX Runtime (`ort`) with CUDA FP32 or a prebuilt TensorRT EP context. Its HTTP API returns raw masks, class IDs, inference latency, and GPU arena memory.
 
 ## Quick Start
 
-```bash
-cd docker
-just docker build        # build the devel image
-just docker build test   # lint + smoke test
-just docker run          # launch container with model + prompts mounts
-```
-
-Jetson / L4T (JetPack 6, aarch64) builds with the same commands — the
-Dockerfile selects an arm64 flavour from `TARGETARCH`; see
-[docker/doc/jetson.md](docker/doc/jetson.md).
-
-The Rust runtime image for aarch64 / Jetson requires validation on physical hardware. See [#41](https://github.com/ycpss91255-lab/seggpt/issues/41).
-
-Inside the container, Python API:
-
-```python
-from seggpt.api import SegGPTBackend
-
-backend = SegGPTBackend(
-    model_path="/workspace/model/seggpt_vit_large.pth",
-    config_path="/workspace/config/seggpt_vit_large.yaml",
-)
-result = backend.infer(target_image, reference_images, reference_masks)
-# {'mask': ndarray (C,H,W), 'class_id': ndarray, 'inference_latency_ms': float, 'gpu_mem_mb': float}
-```
-
-Precision (`SEGGPT_PRECISION`, read once when the service starts):
-
-| value | effect |
-|---|---|
-| `fp32` (default) | PyTorch defaults |
-| `tf32` | TensorFloat-32 matmul/conv on Ampere+ Tensor Cores — 1.75× on Jetson AGX Orin (903 → 516 ms median over 35 images), output indistinguishable from fp32 (mask agreement 0.9994 over 35 images). Recommended on Jetson. |
-
-Anything else (including `fp16`, tracked in #12) raises at startup.
-
-HTTP (Layer 3)
-
-Build and start the HTTP runtime with the CUDA model directory mounted at `/models`. This example loads `instance_n2.onnx` for the two-reference `hmbb` testset case. On WSL2 with rootless Docker, use `--device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro` in place of `--gpus all`.
+On Linux x86-64, install Docker with NVIDIA GPU container support, `just`, and `curl`. In a checkout of this repository, set `SEGGPT_WORKSPACE` to a workspace containing the checkout, `output/i39/models/instance_n2.onnx`, and the hmbb PNGs in `data/testset`. The example uses two reference pairs.
 
 ```bash
-docker build --target http-runtime -t seggpt-http:local rust
-docker run --rm --name seggpt-http --gpus all -p 127.0.0.1:8888:8888 \
-    -v "$MODEL_DIR:/models:ro" seggpt-http:local /models instance 2
+export SEGGPT_WORKSPACE=/path/to/workspace
 ```
 
-In another terminal, set `TESTSET` to the directory containing the testset PNGs.
+If you need to generate those inputs, put `seggpt_vit_large.pth` in `model/` and `DAVIS-2017-trainval-480p.zip` in `data/davis/` under that workspace, then run the following from the repository root.
 
 ```bash
-curl --fail-with-body --silent --show-error http://localhost:8888/healthz
-curl --fail-with-body --silent --show-error http://localhost:8888/infer \
+just --justfile tools/spike/justfile onnx-build-image
+just --justfile rust/justfile api-model instance 2
+just --justfile tools/spike/justfile onnx-testset
+```
+
+Build the x86-64 image, run the CPU tests, then start the HTTP service.
+
+```bash
+just build
+just test
+MODEL_DIR="$SEGGPT_WORKSPACE/output/i39/models" just run instance 2
+```
+
+In another terminal, use the same workspace path and send the hmbb request. Wait for `/healthz` to return `{"status":"ok"}` before submitting it.
+
+```bash
+export SEGGPT_WORKSPACE=/path/to/workspace
+TESTSET="$SEGGPT_WORKSPACE/data/testset"
+curl --fail-with-body --silent --show-error http://127.0.0.1:8888/healthz
+curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
     -F "target=@$TESTSET/hmbb_3.png" \
     -F "refs=@$TESTSET/hmbb_1.png" -F "refs=@$TESTSET/hmbb_2.png" \
     -F "masks=@$TESTSET/hmbb_1_mask.png" -F "masks=@$TESTSET/hmbb_2_mask.png" \
     -o http-mask.json
 ```
 
-See the [HTTP API and pixel comparison instructions](doc/rust-http.md).
+The response is saved to `http-mask.json`. With no model arguments, `just run` loads `instance_n1.onnx`. For request fields, TensorRT EP context startup, and CLI pixel comparison, see the HTTP API guide. [HTTP API](doc/rust-http.md)
 
-## Repository Layout
+## Jetson AGX Orin
 
-```
-seggpt/
-├── docker/                      Docker environment (base subtree)
-│   ├── .base/                   git subtree from ycpss91255-lab/base
-│   ├── Dockerfile               per-repo Dockerfile
-│   ├── compose.yaml             auto-generated by setup.sh (do not edit)
-│   ├── setup.toml               per-repo runtime configuration (layered over .base/dist/setup.toml)
-│   └── test/bats/smoke/         docker image smoke tests (bats)
-├── src/
-│   └── seggpt/                  Python package (installed as `seggpt`)
-│       ├── runtime/             Layer 1 kernel (ported SegGPT model + service)
-│       ├── api/                 Layer 2 Python API (stable contract)
-│       └── server/              Python server placeholder
-├── third_party/
-│   └── detectron2/              detectron2 v0.6 (git subtree)
-├── test/
-│   ├── unit/                    pytest unit tests
-│   ├── integration/             pytest integration tests
-│   └── smoke/                   pytest smoke tests
-└── doc/
-    ├── changelog/CHANGELOG.md
-    ├── test/TEST.md
-    └── README.{zh-TW,zh-CN,ja}.md
-```
-
-## Rust runtime on Linux x86-64
-
-Build the runtime and run the CPU tests in a separate container. The CPU tests use the committed golden fixtures and run with networking disabled. Docker needs network access to build the images.
+On JetPack 6 aarch64, place the checkout and models in the workspace described in the Jetson guide, then build the L4T container and Rust binaries. See the guide and issue for CUDA and TensorRT inference steps and measurements. [Jetson guide](doc/rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
 ```bash
-just rust-runtime-image --no-cache
-just rust-runtime-test --no-cache
+just jetson-image
+just jetson-build
 ```
 
-For the WSL2 GPU smoke test, put an exported `instance_n2.onnx` in a model directory inside `SEGGPT_WORKSPACE`. Use an existing artifact or export it from `model/seggpt_vit_large.pth` inside that workspace with the following commands.
+## Accuracy and performance
 
-```bash
-# SEGGPT_WORKSPACE must contain this checkout.
-export SEGGPT_WORKSPACE=/path/to/workspace
-just --justfile tools/spike/justfile onnx-build-image
-just --justfile rust/justfile api-model instance 2
-```
+On RTX 5070 Ti, Rust CUDA and TensorRT FP32 each reached ≥0.999 pixel agreement with PyTorch FP32 on 36/36 cases. The two-reference desktop sweep had median end-to-end times of 239.03 ms for CUDA and 204.76 ms for prebuilt TensorRT. The Jetson guide reports Orin accuracy and latency separately. [Desktop benchmark report](doc/rust-spike-report.md) · [Runtime image measurements](doc/rust-runtime.md)
 
-Run the smoke test with the model directory. It mounts the ONNX model at runtime, checks that the GPU is idle, and compares the output mask to the checked-in hmbb expected mask. A passing result has mIoU > 0.9.
+## Python backend
 
-```bash
-just rust-runtime-smoke "$SEGGPT_WORKSPACE/output/i39/models"
-```
-
-See the [Rust runtime measurements](doc/rust-runtime.md).
-
-## Tests
-
-See [TEST.md](doc/test/TEST.md) for detailed test inventory.
+The Python inference API remains available under `src/seggpt/api/`. Run its existing container workflow from `docker/` with `just docker build` and `just docker run`. [Python container guide](docker/README.md)
 
 ## License
 
