@@ -148,12 +148,19 @@ NVIDIA 說明 Tegra 的 GPU 與 CPU 共用 DRAM，`cudaMemGetInfo()` 是當下�
 
 `deployment.json` 保存每案樣本的 p50、p90、p99、min、max，序列推論吞吐量為樣本數除以端到端樣本總秒數。以每 500 ms 的 tegrastats 瞬時值彙整 `VIN_SYS_5V0`、`VDD_GPU_SOC`、`VDD_CPU_CV`。功耗區間由每案結果寫入時間與暖機後的 10 個端到端計時樣本估算，會受寫檔時間與取樣頻率影響。能耗為區間內能量加總除以涵蓋推論次數。NVIDIA 的 AGX Orin 電源監測表將 `VIN_SYS_5V0` 定義為 5 V 系統軌。模組估計以同一樣本的三條軌相加，並分別提供 5 V 軌與模組估計的 J/inference。全開發板與外接設備耗能需外部輸入電表。 [NVIDIA Orin 電源監測](https://docs.nvidia.com/jetson/archives/r36.4.4/DeveloperGuide/SD/PlatformPowerAndPerformance/JetsonOrinNanoSeriesJetsonOrinNxSeriesAndJetsonAgxOrinSeries.html) [NVIDIA tegrastats](https://docs.nvidia.com/jetson/archives/r36.4.4/DeveloperGuide/AT/JetsonLinuxDevelopmentTools/TegrastatsUtility.html)
 
-CPU、GPU、SOC0–2 與 TJ 記錄起始可觀測值及推論區間平均與最高值，GPU 溫度可由 jtop 補齊；CV0–2 若 DLA 未上線，標為 offline。CPU、GPU、EMC 時脈與風扇 PWM／rpm 使用 500 ms jtop，Linux thermal cooling states 保留原始樣本。節流欄表示是否觀測到 thermal throttle alert，取樣缺失時保留未知。RSS 與系統可用 RAM 分別呈現，Orin GPU 與 CPU 共用實體 DRAM。
+CPU、GPU、SOC0–2 與 TJ 記錄起始可觀測值及推論區間平均與最高值，GPU 溫度可由 jtop 補齊；CV0–2 若 DLA 未上線，標為 offline。CPU、GPU、EMC 時脈與風扇 PWM／rpm 由 jtop 取樣，實際間隔依原始時戳，Linux thermal cooling states 保留原始樣本。節流欄表示是否觀測到 thermal throttle alert，取樣缺失時保留未知。RSS 與系統可用 RAM 分別呈現，Orin GPU 與 CPU 共用實體 DRAM。
 
 下列指令在已還原的 Orin 使用 GPU 互斥鎖，依序跑 A、B。每個條件用 Rust CUDA、Rust TensorRT 和 PyTorch FP32 各持續約 600 秒，固定 bike-packing N=1 並保留同一個 session。比較首尾各 120 秒的延遲、溫度及時脈。持續負載前取 20 秒板上閒置功耗，環境快照、原始採樣與部署彙整放在同一目錄。
 
 ```sh
 bash rust/jetson/matrix.sh AB sustain 600
+```
+
+另外用同一份 B 組完整清 cache 後、以預設 builder 建出的 N=1 engine 重測 A、B 各 600 秒。這能固定 engine，觀察時脈與散熱的影響。兩組掛載同一個唯讀 engine cache，結果保留來源大小與清 cache ack，且沒有為重用跑次再清 cache。
+
+```sh
+SEGGPT_JETSON_PREBUILT_RESULTS="$HOME/seggpt_rust_ws/output/jetson-matrix/20261204T024923Z/B/drop-default/n1" \
+  bash rust/jetson/matrix.sh AB sustain-prebuilt 600
 ```
 
 ### 落地評估
@@ -188,3 +195,10 @@ bash rust/jetson/matrix.sh AB sustain 600
 | B／TensorRT level 3 FP32，清 cache 實驗 | 2 | 6/6 | 1,540.01／1,540.48／1,540.94 | 1,539.10／1,540.99 | 0.649 | 47.25／50.41 | 72.76 | 61.62／62.69／62.69 | 9.565 | 5.99／12.06 | 48.91 | 未觀測到 |
 
 節流警示取自 jtop 和 Linux cooling state 的有效取樣。第一筆 A 組清 cache 的 N=1 僅有後段 jtop 串流，GPU 溫度與節流欄的涵蓋時間較短。
+
+### 持續負載
+
+| 條件／後端 | 時間（s） | 重複案例達標 | 首／尾 p50（ms） | 首／尾 TJ 平均（°C） | 首／尾 GPU 平均（MHz） | 模組閒置（W） | 模組平均／峰值（W） | 模組 J/inference | 峰值 RSS（GiB） | 節流警示 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A／CUDA FP32 | 600.0 | 57/57 | 813.65／813.73 | 63.73／71.76 | 1,300.50／1,300.50 | 7.95 | 52.78／54.73 | 42.88 | 6.97 | 未觀測到 |
+| A／TensorRT level 0 FP32 | 600.0 | 54/54 | 855.16／855.04 | 70.07／72.88 | 1,300.50／1,300.50 | 8.53 | 54.61／58.48 | 46.62 | 11.94 | 未觀測到 |
