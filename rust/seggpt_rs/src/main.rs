@@ -158,6 +158,14 @@ fn tensorrt_provider(provider: &str, n: usize, detailed_log: bool) -> (&'static 
         .with_engine_cache(true)
         .with_engine_cache_path(cache)
         .with_engine_cache_prefix(format!("seggpt_n{n}"));
+    let options = if cfg!(feature = "jetson") && matches!(provider, "tensorrt" | "tensorrt-only") {
+        // 限制 Orin 上 FP32 engine 建置的 tactic 搜尋與工作區。
+        options
+            .with_builder_optimization_level(0)
+            .with_max_workspace_size(2 * 1024 * 1024 * 1024)
+    } else {
+        options
+    };
     let options = if layernorm {
         options.with_layer_norm_fp32_fallback(true)
     } else {
@@ -407,6 +415,25 @@ mod tests {
         assert_eq!(fp16_cache, "/ws/.cache/trt-fp16");
         assert!(fp32.contains(&format!(r#""trt_engine_cache_path": "{fp32_cache}""#)));
         assert!(fp16.contains(&format!(r#""trt_engine_cache_path": "{fp16_cache}""#)));
+    }
+
+    #[test]
+    fn jetson_tensorrt_bounds_the_fp32_engine_builder() {
+        let (_, options) = tensorrt_provider("tensorrt", 1, false);
+        let options = format!("{options:?}");
+        if cfg!(feature = "jetson") {
+            assert!(
+                options.contains(r#""trt_builder_optimization_level": "0""#),
+                "{options}"
+            );
+            assert!(
+                options.contains(r#""trt_max_workspace_size": "2147483648""#),
+                "{options}"
+            );
+        } else {
+            assert!(!options.contains("trt_builder_optimization_level"));
+            assert!(!options.contains("trt_max_workspace_size"));
+        }
     }
 
     #[test]
