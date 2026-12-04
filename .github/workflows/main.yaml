@@ -54,6 +54,7 @@ jobs:
   rust:
     name: Rust CPU checks
     runs-on: ubuntu-latest
+    container: rust:1.92.0-bookworm@sha256:e90e846de4124376164ddfbaab4b0774c7bdeef5e738866295e5a90a34a307a2
     timeout-minutes: 15
     permissions:
       contents: read
@@ -65,12 +66,13 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
             rust/seggpt_rs/target
           key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/seggpt_rs/rust-toolchain.toml', 'rust/seggpt_rs/Cargo.lock') }}-${{ hashFiles('rust/seggpt_rs/Cargo.toml', 'rust/seggpt_rs/src/**', 'rust/seggpt_rs/tests/**') }}
           restore-keys: |
             rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/seggpt_rs/rust-toolchain.toml', 'rust/seggpt_rs/Cargo.lock') }}-
+      - run: bash rust/tests/ci-jetson.sh
       - run: bash rust/ci-check.sh
 
   ci-rollup:

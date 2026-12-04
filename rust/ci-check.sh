@@ -4,3 +4,7 @@ cd "$(dirname "$0")/seggpt_rs"
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ../jetson
+bash ../jetson/test_ack.sh
+bash ../jetson/test_prebuilt.sh
+bash ../tests/ort-api.sh
