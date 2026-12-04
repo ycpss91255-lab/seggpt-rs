@@ -1,0 +1,58 @@
+# Rust CPU 推論
+
+使用 `--ep cpu` 在沒有 GPU 裝置的環境執行推論，或重現與 PyTorch FP32 golden 的比對。CLI 與 HTTP 服務讀取一般 FP32 ONNX 模型，模型檔名仍依模式和 prompt 數使用 `instance_nN.onnx` 或 `semantic_nN.onnx`。CPU 推論使用主機記憶體，HTTP 回傳的 `gpu_mem_mb` 為 0。預建 TensorRT context 需要 GPU，與 `--ep cpu` 互斥。
+
+既有 runtime 與 http-runtime 映像動態載入 ONNX Runtime GPU 1.31.1 的 `libonnxruntime.so`。CPU 路徑直接用 ORT 內建的 CPU EP，無需註冊 CUDA 或 TensorRT，也無需把 GPU 裝置或驅動程式掛進容器。部署延遲取決於 CPU、prompt 數及可用的記憶體。
+
+## CLI 與 HTTP
+
+讓 `MODEL_DIR` 指向含有 `instance_n2.onnx` 的模型目錄，`TESTSET` 指向下列 hmbb PNG 所在目錄，`OUTPUT` 指向可寫的輸出目錄。
+
+```bash
+docker build --target http-runtime -t seggpt-http:local rust
+
+docker run --rm --network none --entrypoint seggpt-infer \
+  -v "$MODEL_DIR:/models:ro" -v "$TESTSET:/case:ro" -v "$OUTPUT:/output" \
+  seggpt-http:local --ep cpu /models /case/hmbb_3.png /output/cpu-mask.png \
+  /case/hmbb_1.png /case/hmbb_1_mask.png /case/hmbb_2.png /case/hmbb_2_mask.png
+
+docker run -d --rm --name seggpt-http-cpu -p 127.0.0.1:8888:8888 \
+  -v "$MODEL_DIR:/models:ro" seggpt-http:local --ep cpu /models instance 2
+
+# 模型載入完成後，健康檢查會回應 HTTP 200。
+curl --fail http://127.0.0.1:8888/healthz
+curl --fail http://127.0.0.1:8888/infer \
+  -F "target=@$TESTSET/hmbb_3.png" \
+  -F "refs=@$TESTSET/hmbb_1.png" -F "masks=@$TESTSET/hmbb_1_mask.png" \
+  -F "refs=@$TESTSET/hmbb_2.png" -F "masks=@$TESTSET/hmbb_2_mask.png" \
+  -o "$OUTPUT/http-cpu-mask.json"
+docker stop seggpt-http-cpu
+```
+
+HTTP 回傳的 mask 格式見 [Rust HTTP API](rust-http.md)。
+
+## CPU 驗收
+
+工作區需含 [#35 驗收資料](rust-ort.md)中的 `data/testset`、`output/onnx/seggpt_n{1,2}.onnx` 與 `output/torch-fp32`，並備妥含 Python 比對工具依賴的 `seggpt-rust-spike:local` 映像。已有的 `output/rust-cuda` 結果會在報告中與 CPU 並列。
+
+```bash
+export SEGGPT_WORKSPACE=/path/to/workspace
+just --justfile rust/justfile cpu-accept
+
+# 只執行指定案例，報告會寫到對應的案例子目錄。
+just --justfile rust/justfile cpu-accept bike-packing-n1
+just --justfile rust/justfile cpu-accept hmbb
+```
+
+Recipe 建置既有 runtime，執行 `seggpt_rs --ep cpu` 產出 `output/rust-cpu`，再用既有比對工具輸出 `output/rust-cpu-compare/summary.md` 及逐案例的 `summary.json`。報告涵蓋遮罩像素一致率（門檻 0.999）、對 FP32 與 GT 的 IoU、raw prediction 誤差、前處理差異像素和延遲。每個案例暖機 3 次、量測 10 次。端到端包含前處理、推論與後處理，不含檔案 I/O 與 session 初始化。
+
+`bash rust/tests/cpu-accept.sh` 使用假 Docker 驗證 recipe 的參數、案例選擇及推論失敗時的中止行為。請在已安裝 just 的主機執行。
+
+## 實測延遲
+
+AMD Ryzen 9 5950X（16 核心、32 執行緒）、WSL2、ORT 1.31.1。量測使用 `--network none` 的容器，無 GPU 裝置掛載。以下是 N=1 和 N=2 各一個代表案例，兩張 CPU mask 與 PyTorch FP32 golden 的像素一致率及 IoU 均為 1.0。
+
+| 案例 | N | 純推論中位數（p10–p90） | 端到端中位數（p10–p90） |
+| --- | ---: | ---: | ---: |
+| `bike-packing-n1` | 1 | 14.530 秒（9.434–19.679） | 14.557 秒（9.447–19.707） |
+| `hmbb` | 2 | 18.426 秒（13.186–24.363） | 18.443 秒（13.202–24.383） |
