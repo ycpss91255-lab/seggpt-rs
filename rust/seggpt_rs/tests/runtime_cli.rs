@@ -44,3 +44,35 @@ fn runtime_cli_advertises_measurement_protocol() {
         "正式入口應提供量測握手：{usage}"
     );
 }
+
+#[test]
+fn runtime_entrypoints_accept_cpu_option() {
+    for program in [
+        env!("CARGO_BIN_EXE_seggpt-infer"),
+        env!("CARGO_BIN_EXE_seggpt-http"),
+    ] {
+        let help = Command::new(program)
+            .args(["--ep", "cpu", "--help"])
+            .output()
+            .unwrap();
+        assert!(
+            help.status.success(),
+            "{program}: {}",
+            String::from_utf8_lossy(&help.stderr)
+        );
+        assert!(String::from_utf8_lossy(&help.stdout).contains("--ep"));
+
+        for args in [
+            &["--ep", "unknown", "--help"][..],
+            &["--ep", "cpu", "--tensorrt-context", "--help"],
+            &["--tensorrt-context", "--ep", "cpu", "--help"],
+        ] {
+            assert!(!Command::new(program)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        }
+    }
+}
