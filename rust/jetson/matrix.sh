@@ -28,9 +28,10 @@ for n in 1 2; do
 done
 
 wait_ack() {
-    local mode=$1
+    local mode=$1 request_record=$2 ack="cache/clocks/ack-$1"
     for ((i=0; i<120; i++)); do
-        if [[ cache/clocks/ack-$mode -nt cache/clocks/request-$mode ]]; then
+        if [[ "$ack" -nt "$request_record" ]] &&
+            { [[ "$mode" != dropcaches ]] || grep -qiE '^after(:|[[:space:]]|$)' "$ack"; }; then
             return 0
         fi
         sleep 5
@@ -41,8 +42,8 @@ wait_ack() {
 
 restore() {
     [[ -n "$restore_dir" ]] || return 0
-    touch cache/clocks/request-off
-    wait_ack off || return
+    touch "$restore_dir/request-off" cache/clocks/request-off
+    wait_ack off "$restore_dir/request-off" || return
     cp cache/clocks/ack-off "$restore_dir/"
     mkdir -p "$restore_dir/restored"
     python3 "$checkout/rust/jetson/snapshot.py" A "$restore_dir/restored"
@@ -91,8 +92,8 @@ run_rust() {
     if [[ "$ep" == tensorrt ]]; then
         if [[ "$profile" != level0 ]]; then
             printf "yes\n" > "$dest/drop-cache-requested.txt" || return
-            touch cache/clocks/request-dropcaches || return
-            wait_ack dropcaches || return
+            touch "$dest/request-dropcaches" cache/clocks/request-dropcaches || return
+            wait_ack dropcaches "$dest/request-dropcaches" || return
             cp cache/clocks/ack-dropcaches "$dest/" || return
         fi
         date -Iseconds > "$dest/build-start.txt" || return
@@ -148,8 +149,8 @@ run_condition() {
     mkdir -p "$root/$condition"
     if [[ "$condition" == B ]]; then
         restore_dir="$root/B"
-        touch cache/clocks/request-on
-        wait_ack on
+        touch "$restore_dir/request-on" cache/clocks/request-on
+        wait_ack on "$restore_dir/request-on"
         cp cache/clocks/ack-on "$restore_dir/"
     fi
     for profile in default level3; do
