@@ -51,7 +51,7 @@ impl From<MultipartError> for HttpError {
 
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
-        (self.0, self.1).into_response()
+        (self.0, Json(json!({"error": self.1}))).into_response()
     }
 }
 
@@ -221,6 +221,10 @@ fn router(backend: Backend) -> Router {
     Router::new()
         .route("/healthz", get(|| async { Json(json!({"status": "ok"})) }))
         .route("/infer", post(infer))
+        .fallback(|| async { HttpError(StatusCode::NOT_FOUND, "路由不存在".into()) })
+        .method_not_allowed_fallback(|| async {
+            HttpError(StatusCode::METHOD_NOT_ALLOWED, "不支援此 HTTP 方法".into())
+        })
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(App {
             backend: Arc::new(Mutex::new(backend)),

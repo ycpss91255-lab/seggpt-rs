@@ -103,3 +103,20 @@ async fn multipart_preserves_repeated_pairs() {
     .await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn bad_requests_are_json() {
+    for response in [
+        request("POST", "/infer", "text/plain", vec![]).await,
+        multipart(&[]).await,
+        multipart(&[
+            ("target", b"broken"),
+            ("refs", b"broken"),
+            ("masks", b"broken"),
+        ])
+        .await,
+    ] {
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(json_body(response).await["error"].is_string());
+    }
+}
