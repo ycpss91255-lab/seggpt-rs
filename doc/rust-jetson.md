@@ -48,7 +48,7 @@ TensorRT 第一遍使用新的 cache 目錄，第二遍重用同一批 engine。
 
 ## Orin 實測
 
-本節已完成的初次量測均為條件 A：MAXN、jetson_clocks 關閉、風扇使用 cool 自動調節。之後在同一設定用新的 SSH 連線以 jtop 和 `nvpmodel -q` 確認，採得風扇 46.7%／1,794 rpm、TJ／GPU 66.5°C。初次量測早於 500 ms 取樣開始。 [Issue #11 電源與散熱紀錄](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399007008)
+本節初次量測均採用條件 A，使用 MAXN、關閉 jetson_clocks，風扇以 cool 自動調節。之後在同一設定用新的 SSH 連線以 jtop 和 `nvpmodel -q` 確認，採得風扇 46.7%／1,794 rpm、TJ／GPU 66.5°C。初次量測早於 500 ms 取樣開始。 [Issue #11 電源與散熱紀錄](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399007008)
 
 | 執行提供者 | Prompt 數 | 達到 0.999 | 最低一致率 | 端到端中位數 |
 | --- | ---: | ---: | ---: | ---: |
@@ -90,7 +90,20 @@ ORT profile 的 session 初始化包含圖最佳化、engine 建置、序列化�
 | 3 | 512 MiB | 1 | decoder Conv 無可用 tactic | 約 146 s | 196–198／50 MiB |
 | 3 | 512 MiB | 2 | decoder Conv 無可用 tactic | 約 257 s | 394／55 MiB |
 | 3 | 2 GiB | 1 | decoder Conv 無可用 tactic | 約 145 s | — |
-| 3 | 2 GiB | 2 | decoder Conv 無可用 tactic | 約 256 s | 394／43 MiB |
+| 3 | 2 GiB | 2 | decoder Conv 無可用 tactic | 約 258 s | 394／43 MiB |
+| 2 | 2 GiB | 1 | decoder Conv 無可用 tactic | 約 145 s | — |
+| 2 | 2 GiB | 2 | 產出 SM87 engine | 空快取冷啟動 270.079 s | — |
+
+Level 2 的 N=2 engine 為 1,526,269,892 bytes，六案遮罩皆與桌機 FP32 逐像素相同。端到端中位數 1,577.735 ms，與同一條件的 CUDA FP32 相差 0.560 ms，單輪測試無法判定速度有差。 [Issue #11 level 2 實測](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399278769)
+
+## 首輪 Orin PyTorch
+
+| 精度 | Prompt 數 | 達到 0.999 | 最低一致率 | 端到端中位數 |
+| --- | ---: | ---: | ---: | ---: |
+| FP32 | 1 | 30/30 | 1.0 | 937.639 ms |
+| FP32 | 2 | 6/6 | 1.0 | 1,822.392 ms |
+
+首輪為條件 A。FP32 的 500 ms 系統取樣涵蓋後段，完整同步採樣由後續矩陣提供。 [Issue #11 PyTorch FP32](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7399176550)
 
 ## 電源與散熱矩陣
 
@@ -103,3 +116,7 @@ bash rust/jetson/matrix.sh AB
 須先準備前述 Rust 容器、`jetson-build` 及 `jetson-measure` 的 worker，以及能執行 `tools/onnx_export/torch_ref.py` 的 L4T PyTorch 映像。PyTorch 映像以 `dustynv/l4t-pytorch:r36.4.0` 為基底，容器內另裝 NumPy 1.x、timm 0.9.7、fairscale 0.4.13、fvcore、yacs 0.1.8 與 PyYAML。權重放在 `models/seggpt_vit_large.pth`。必要時可設定 `SEGGPT_JETSON_IMAGE` 和 `SEGGPT_JETSON_TORCH_IMAGE`。
 
 結果位於 `output/jetson-matrix/<UTC 時間>/<A 或 B>/<後端>/n<N>/`。每組記錄前後的 jtop 與 nvpmodel 快照、500 ms tegrastats、冷啟動及 RSS、逐案一致率和延遲。B 的切換由監督者處理。程式寫出 `cache/clocks/request-on` 後等待新的 `ack-on`，並驗證 MAXN、jetson_clocks 開啟和風扇全速。測試結束或程式收到中止訊號時寫出 `request-off`、等待 `ack-off`，再唯讀確認還原到 A。每個 B 結果目錄保存兩份 ack。
+
+每個條件先用空 engine cache 測試 TensorRT 預設 builder 與 level 3／2 GiB。每次建置前另寫 `request-dropcaches`，等待新的 `ack-dropcaches`，並保存 ack 和每 500 ms 的 `MemFree`、`MemAvailable`、`Cached`。正常 CUDA、level 0 TensorRT 與 PyTorch 跑次會記錄沒有針對該跑次送出清 cache 請求。
+
+NVIDIA 說明 Tegra 的 GPU 與 CPU 共用 DRAM，`cudaMemGetInfo()` 是當下快照、排除 swap，可能低於系統回收記憶體後的可分配容量。此說明未將 CUDA 的數值定義成 Linux `MemFree`。以已完成的 tactic 日誌判斷 page cache 的因果仍須對照清除前後的 `MemFree`、`MemAvailable`、`Cached` 與建置結果。 [CUDA for Tegra Application Note](https://docs.nvidia.com/cuda/cuda-for-tegra-appnote/index.html) [CUDA Runtime Memory API](https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__MEMORY.html)
