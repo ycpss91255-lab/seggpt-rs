@@ -208,3 +208,9 @@ SEGGPT_JETSON_PREBUILT_RESULTS="$HOME/seggpt_rust_ws/output/jetson-matrix/202612
 | B／CUDA FP32 | 600.0 | 59/59 | 789.17／788.47 | 66.31／67.07 | 1,300.50／1,300.50 | 11.37 | 54.85／56.11 | 43.26 | 6.97 | 未觀測到 |
 | B／TensorRT level 0 FP32 | 600.0 | 56/56 | 831.95／830.78 | 64.48／67.60 | 1,300.50／1,300.50 | 11.17 | 56.13／59.08 | 46.65 | 11.94 | 未觀測到 |
 | B／PyTorch FP32 | 600.0 | 48/48 | 901.88／899.55 | 63.80／64.71 | 1,300.50／1,300.50 | 11.25 | 49.70／51.85 | 44.74 | 3.89 | 未觀測到 |
+| A／TensorRT 預設 FP32，清 cache 實驗 | 600.0 | 74/74 | 623.95／623.66 | 66.59／72.08 | 1,300.50／1,300.50 | 8.28 | 52.07／57.78 | 32.40 | 11.84 | 未觀測到 |
+| B／TensorRT 預設 FP32，清 cache 實驗 | 600.0 | 77/77 | 601.61／601.00 | 66.19／67.53 | 1,300.50／1,300.50 | 11.38 | 54.24／56.81 | 32.61 | 11.84 | 未觀測到 |
+
+追加長測的 A、B 使用同一份 1,519,743,940 bytes 的預設 TensorRT engine。B 的尾段 p50 比 A 低約 3.6%，尾段 TJ 平均低 4.55°C，三軌模組能耗約為 32.40／32.61 J/inference。八個持續跑次的重複遮罩都與桌機 FP32 逐像素相同，感測紀錄中未觀測到節流警示。最終 `request-off` 於 06:24:47 UTC 取得 `ack-off`，另以 jtop 複驗 MAXN、jetson_clocks 關閉與 cool 自動風扇，並確認沒有 benchmark 容器繼續執行。 [Issue #11 最終長測與還原](https://github.com/ycpss91255-lab/seggpt-rs/issues/11#issuecomment-7403428733)
+
+整理落地數據時，N=1 的預設 TensorRT engine 在 A、B 都比同組 CUDA FP32 低約 22–24% 的端到端 p50，模組估計每次推論約 32 J，CUDA 約 43 J。N=2 的暖機後 p50 相近，TensorRT 預設 engine 的模組估計約 72 J/inference，CUDA 約 85 J/inference。預設 builder 空快取冷啟動約 149–276 秒，重用快取約 9–10 秒，程序峰值 RSS 約 12 GiB。清 cache 的建置結果支持 page cache 狀態會影響此次 tactic 搜尋；資料未證實 CUDA 的可用量等於 Linux `MemFree`。
