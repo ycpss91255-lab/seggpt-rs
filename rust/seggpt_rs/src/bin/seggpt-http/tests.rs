@@ -152,3 +152,20 @@ async fn rejects_mismatched_refs_and_masks() {
         json!({"error": "需要 target 與等量且非空的 refs 和 masks"})
     );
 }
+
+#[tokio::test]
+async fn rejects_unsupported_mode() {
+    let input = png(255);
+    let response = multipart(&[
+        ("target", &input),
+        ("refs", &input),
+        ("masks", &input),
+        ("mode", b"foo"),
+    ])
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await,
+        json!({"error": "mode 必須是 instance 或 semantic"})
+    );
+}
