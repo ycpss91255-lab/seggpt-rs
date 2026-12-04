@@ -52,6 +52,46 @@ class CompareTest(unittest.TestCase):
                 read.assert_called_once_with(rounds[0] / "torch-fp32/sample/mask.png")
                 self.assertEqual(result[2]["end_to_end_ms"], [1] * 10 + [2] * 10 + [3] * 10)
 
+    def test_cpu_acceptance_requires_results_for_every_case(self):
+        with TemporaryDirectory(dir="/ws/.cache") as directory:
+            root = Path(directory)
+            (root / "cases.json").write_text(
+                json.dumps([{"id": "hmbb", "gt": "gt.png", "refs": [{}]}])
+            )
+            mask = np.zeros((1, 1), dtype=bool)
+            pred = np.zeros((3, 448, 448))
+            with patch.object(compare, "DATA", root), patch.object(compare, "OUTPUT", root), \
+                    patch.object(compare, "load_result", return_value=None) as load, \
+                    patch.object(compare, "read_image", return_value=mask), \
+                    patch.object(compare, "expected_preproc", return_value={}):
+                golden = mask, pred, {"end_to_end_ms": [1] * 10}
+                rust = mask, pred, {"session_ms": [2] * 10, "end_to_end_ms": [3] * 10}
+                results = {"torch-fp32": golden, "rust-cuda": rust}
+                load.side_effect = lambda variant, case: results.get(variant)
+                with self.assertRaisesRegex(FileNotFoundError, "rust-cpu.*hmbb"):
+                    compare.main(["--cpu"])
+                results["rust-cpu"] = rust
+                compare.main(["--cpu"])
+            report = json.loads((root / "rust-cpu-compare/summary.json").read_text())
+            self.assertEqual(set(report["groups"]["1"]), set(results))
+            self.assertEqual(report["hmbb"]["rust-cpu"]["median_ms"]["session_ms"], 2)
+            self.assertEqual(report["sweep"], {})
+
+    def test_cpu_acceptance_can_select_one_case(self):
+        with TemporaryDirectory(dir="/ws/.cache") as directory:
+            root = Path(directory)
+            (root / "cases.json").write_text(
+                json.dumps([{"id": "bike-packing-n1"}, {"id": "hmbb"}])
+            )
+            row = {"n": 1, "variants": {}}
+            with patch.object(compare, "DATA", root), patch.object(compare, "OUTPUT", root), \
+                    patch.object(compare, "case_metrics", return_value=row) as metrics:
+                compare.main(["--cpu", "--case", "bike-packing-n1"])
+            self.assertEqual(metrics.call_count, 1)
+            self.assertEqual(metrics.call_args.args[0]["id"], "bike-packing-n1")
+            report = root / "rust-cpu-compare/bike-packing-n1/summary.json"
+            self.assertEqual(set(json.loads(report.read_text())["cases"]), {"bike-packing-n1"})
+
     def test_rgb_differences_count_pixels(self):
         expected = np.zeros((1, 2, 3), dtype=np.uint8)
         observed = expected.copy()

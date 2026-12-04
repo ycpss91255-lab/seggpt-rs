@@ -1,5 +1,6 @@
 """比較 Rust ORT、Python ORT 和 #35 的 PyTorch 基準。"""
 
+import argparse
 import json
 from pathlib import Path
 from statistics import median
@@ -106,7 +107,7 @@ def latency_stats(timing):
     }
 
 
-def case_metrics(case, missing):
+def case_metrics(case, missing, variants):
     case_id = case["id"]
     base = load_result(BASE, case_id)
     if base is None:
@@ -114,7 +115,7 @@ def case_metrics(case, missing):
     gt = read_image(DATA / case["gt"]) > 0
     report = {}
     expected = expected_preproc(case)
-    for variant in VARIANTS:
+    for variant in variants:
         result = base if variant == BASE else load_result(variant, case_id)
         if result is None:
             missing[variant].append(case_id)
@@ -188,17 +189,19 @@ def markdown(report):
                 "iou_gt_mean", "pred_max_abs", "pred_mean_abs", "preproc_exact_count",
             )]
             lines.append("| " + " | ".join(cells) + f" | {timing_cells(row)} |")
-    lines.extend(["", "## hmbb 的 GT IoU", ""])
-    for variant, row in report["hmbb"].items():
-        lines.append(f"- {variant} {fmt(row['iou_gt'])}（{'通過' if row['iou_gt'] > 0.9 else '未通過'} > 0.9）")
-    lines.extend([
-        "", "## Prompt 數量 sweep", "",
-        "| N | 變體 | session.run | Torch prompt | 端到端 |",
-        "|---:|---|---:|---:|---:|",
-    ])
-    for n, variants in report["sweep"].items():
-        for variant, row in variants.items():
-            lines.append(f"| {n} | {variant} | {timing_cells(row)} |")
+    if report["hmbb"]:
+        lines.extend(["", "## hmbb 的 GT IoU", ""])
+        for variant, row in report["hmbb"].items():
+            lines.append(f"- {variant} {fmt(row['iou_gt'])}（{'通過' if row['iou_gt'] > 0.9 else '未通過'} > 0.9）")
+    if report["sweep"]:
+        lines.extend([
+            "", "## Prompt 數量 sweep", "",
+            "| N | 變體 | session.run | Torch prompt | 端到端 |",
+            "|---:|---|---:|---:|---:|",
+        ])
+        for n, variants in report["sweep"].items():
+            for variant, row in variants.items():
+                lines.append(f"| {n} | {variant} | {timing_cells(row)} |")
     if report["missing"]:
         lines.extend(["", "## 缺少的結果", ""])
         for variant, case_ids in report["missing"].items():
@@ -207,42 +210,57 @@ def markdown(report):
     return "\n".join(lines) + "\n"
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cpu", action="store_true", help="比對 CPU 與既有 CUDA FP32 的驗收案例")
+    parser.add_argument("--case", help="在 CPU 驗收中只比對指定案例")
+    args = parser.parse_args(argv)
+    if args.case is not None and not args.cpu:
+        parser.error("--case 需要 --cpu")
+    variants = (BASE, "rust-cuda", "rust-cpu") if args.cpu else VARIANTS
     if "SEGGPT_BENCH_ROUNDS" in os.environ and len(ROUNDS) < 3:
         raise ValueError("交錯量測至少需要 3 輪")
     cases = json.loads((DATA / "cases.json").read_text())
-    missing = {variant: [] for variant in VARIANTS}
-    rows = {case["id"]: case_metrics(case, missing) for case in cases}
+    if args.case is not None:
+        cases = [case for case in cases if case["id"] == args.case]
+        if not cases:
+            parser.error(f"找不到測試案例 {args.case}")
+    missing = {variant: [] for variant in variants}
+    rows = {case["id"]: case_metrics(case, missing, variants) for case in cases}
+    if args.cpu and missing["rust-cpu"]:
+        raise FileNotFoundError(f"缺少 rust-cpu 結果：{', '.join(missing['rust-cpu'])}")
     groups = {}
     for n in sorted({row["n"] for row in rows.values()}):
         groups[str(n)] = {}
-        for variant in VARIANTS:
+        for variant in variants:
             selected = [row["variants"][variant] for row in rows.values()
                         if row["n"] == n and variant in row["variants"]]
             if selected:
                 groups[str(n)][variant] = aggregate(selected)
 
     sweep = {}
-    for n in SIZES:
+    for n in (() if args.cpu else SIZES):
         case_id = f"sweep-n{n}"
-        variants = {}
-        for variant in VARIANTS:
+        sweep_variants = {}
+        for variant in variants:
             result = load_result(variant, case_id)
             if result is None:
                 missing[variant].append(case_id)
                 continue
             latency = result[2]
-            variants[variant] = {"latency_ms": latency,
-                                 **latency_stats(latency)}
-        sweep[str(n)] = variants
+            sweep_variants[variant] = {"latency_ms": latency,
+                                       **latency_stats(latency)}
+        sweep[str(n)] = sweep_variants
 
     report = {
         "agreement_threshold": THRESHOLD,
         "latency_rounds": len(ROUNDS) or 1,
-        "cases": rows, "groups": groups, "hmbb": rows["hmbb"]["variants"], "sweep": sweep,
+        "cases": rows, "groups": groups, "hmbb": rows.get("hmbb", {}).get("variants", {}), "sweep": sweep,
         "missing": {variant: ids for variant, ids in missing.items() if ids},
     }
-    directory = OUTPUT / "rust-compare"
+    directory = OUTPUT / ("rust-cpu-compare" if args.cpu else "rust-compare")
+    if args.case is not None:
+        directory /= args.case
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "summary.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     (directory / "summary.md").write_text(markdown(report))
