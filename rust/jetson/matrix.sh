@@ -36,7 +36,7 @@ wait_ack() {
         sleep 5
     done
     printf '等待 ack-%s 逾時\n' "$mode" >&2
-    return 1
+    return 124
 }
 
 restore() {
@@ -53,17 +53,28 @@ trap 'restore' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+sample_meminfo() {
+    while true; do
+        printf '%s ' "$(date +%s.%N)"
+        awk '/^(MemFree|MemAvailable|Cached):/ {printf "%s%sKiB ", $1, $2} END {print ""}' /proc/meminfo
+        sleep 0.5
+    done
+}
+
 record() (
-    local condition=$1 dest=$2 collector
+    local condition=$1 dest=$2 collector mem_collector
     shift 2
     mkdir -p "$dest/before" "$dest/after"
     python3 "$checkout/rust/jetson/snapshot.py" "$condition" "$dest/before"
     if [[ "$condition" == B ]]; then
         cp cache/clocks/ack-on "$dest/"
     fi
+    printf "no\n" > "$dest/drop-cache-requested.txt"
     tegrastats --interval 500 > "$dest/tegrastats-500ms.log" 2>&1 &
     collector=$!
-    trap 'kill "$collector" 2>/dev/null || true; wait "$collector" 2>/dev/null || true' EXIT
+    sample_meminfo > "$dest/meminfo-500ms.log" &
+    mem_collector=$!
+    trap 'kill "$collector" "$mem_collector" 2>/dev/null || true; wait "$collector" "$mem_collector" 2>/dev/null || true' EXIT
     sleep 0.5
     "$@" > "$dest/run.log" 2>&1
     python3 "$checkout/rust/jetson/snapshot.py" "$condition" "$dest/after"
@@ -71,19 +82,40 @@ record() (
 )
 
 run_rust() {
-    local ep=$1 n=$2 dest=$3 cache="$root/$4/$1/n$2/engines"
-    mkdir -p "$cache"
-    local -a measure=("${docker_gpu[@]}" -e "PYTHONPATH=$tool_path" "$image"
+    local ep=$1 n=$2 dest=$3 profile=${4:-level0} cache="$3/engines" build_rc=0
+    mkdir -p "$cache" || return
+    local -a ep_launch=("${docker_gpu[@]}" -e "SEGGPT_JETSON_TRT_PROFILE=$profile")
+    local -a measure=("${ep_launch[@]}" -e "PYTHONPATH=$tool_path" "$image"
         python3 "$tool_dir/measure_run.py" "$worker" "$ep" "bike-packing-n$n"
         /ws/cache/jetson-models "/ws/$cache")
     if [[ "$ep" == tensorrt ]]; then
-        "${measure[@]}" > "$dest/cold-empty.json" 2> "$dest/cold-empty.log"
-        find "$cache" -name '*.engine' -printf '%f %s\n' > "$dest/engine-bytes.txt"
-        test -s "$dest/engine-bytes.txt"
+        if [[ "$profile" != level0 ]]; then
+            printf "yes\n" > "$dest/drop-cache-requested.txt" || return
+            touch cache/clocks/request-dropcaches || return
+            wait_ack dropcaches || return
+            cp cache/clocks/ack-dropcaches "$dest/" || return
+        fi
+        date -Iseconds > "$dest/build-start.txt" || return
+        "${measure[@]}" > "$dest/cold-empty.json" 2> "$dest/cold-empty.log" || build_rc=$?
+        date -Iseconds > "$dest/build-end.txt" || return
+        if (( build_rc != 0 )); then
+            return "$build_rc"
+        fi
+        find "$cache" -name '*.engine' -printf '%f %s\n' > "$dest/engine-bytes.txt" || return
+        test -s "$dest/engine-bytes.txt" || return
     fi
-    "${measure[@]}" > "$dest/cold.json" 2> "$dest/cold.log"
-    "${docker_gpu[@]}" "$image" "$runner" --ep "$ep" --n "$n" \
+    "${measure[@]}" > "$dest/cold.json" 2> "$dest/cold.log" || return
+    "${ep_launch[@]}" "$image" "$runner" --ep "$ep" --n "$n" \
         --model-dir /ws/cache/jetson-models --engine-cache "/ws/$cache" --output "/ws/$dest/cases"
+}
+
+attempt_drop() {
+    local n=$1 dest=$2 profile=$3 rc=0
+    run_rust tensorrt "$n" "$dest" "$profile" || rc=$?
+    printf '%s\n' "$rc" > "$dest/status"
+    if [[ "$rc" == 124 ]]; then
+        return "$rc"
+    fi
 }
 
 run_torch() {
@@ -112,7 +144,7 @@ print(json.dumps({"groups": summarize(rows), "cases": rows}, indent=2))
 }
 
 run_condition() {
-    local condition=$1 mode n dest cases
+    local condition=$1 mode n dest cases profile
     mkdir -p "$root/$condition"
     if [[ "$condition" == B ]]; then
         restore_dir="$root/B"
@@ -120,13 +152,23 @@ run_condition() {
         wait_ack on
         cp cache/clocks/ack-on "$restore_dir/"
     fi
+    for profile in default level3; do
+        for n in 1 2; do
+            dest="$root/$condition/drop-$profile/n$n"
+            record "$condition" "$dest" attempt_drop "$n" "$dest" "$profile"
+            if [[ $(cat "$dest/status") == 0 ]]; then
+                summarize "$n" "$dest" "$dest/cases"
+            fi
+            printf '%s drop-%s N=%s %s\n' "$condition" "$profile" "$n" "$dest"
+        done
+    done
     for mode in cuda tensorrt torch-fp32 torch-tf32; do
         for n in 1 2; do
             dest="$root/$condition/$mode/n$n"
             cases="$dest/cases"
             case "$mode" in
                 torch-*) record "$condition" "$dest" run_torch "${mode#torch-}" "$n" "$dest"; cases="$cases/$mode" ;;
-                *) record "$condition" "$dest" run_rust "$mode" "$n" "$dest" "$condition" ;;
+                *) record "$condition" "$dest" run_rust "$mode" "$n" "$dest" ;;
             esac
             summarize "$n" "$dest" "$cases"
             printf '%s %s N=%s %s\n' "$condition" "$mode" "$n" "$dest"
