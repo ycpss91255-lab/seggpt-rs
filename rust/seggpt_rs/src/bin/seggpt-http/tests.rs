@@ -101,7 +101,8 @@ async fn multipart_preserves_repeated_pairs() {
         ("class_id", b"[[0],[1]]"),
     ])
     .await;
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["class_id"], json!([0, 1]));
 }
 
 #[tokio::test]
@@ -119,4 +120,18 @@ async fn bad_requests_are_json() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert!(json_body(response).await["error"].is_string());
     }
+}
+
+#[tokio::test]
+async fn response_preserves_inference_fields() {
+    let input = png(255);
+    let response = multipart(&[("target", &input), ("refs", &input), ("masks", &input)]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(response).await,
+        json!({
+            "mask": [true], "shape": [1, 1, 1], "class_id": [0],
+            "inference_latency_ms": 1.25, "gpu_mem_mb": 2.5
+        })
+    );
 }

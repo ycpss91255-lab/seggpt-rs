@@ -210,8 +210,8 @@ async fn infer(
     let prompt = parse(form).await?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        app.backend.lock().map_err(HttpError::internal)?(prompt)?;
-        Ok(StatusCode::NO_CONTENT.into_response())
+        let result = app.backend.lock().map_err(HttpError::internal)?(prompt)?;
+        Ok(Json(result).into_response())
     })
     .await
     .map_err(HttpError::internal)?
