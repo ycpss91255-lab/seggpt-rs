@@ -21,20 +21,19 @@ class DeploymentTest(unittest.TestCase):
             with (
                 patch.object(sys, "argv", ["deployment", "--samples", "1"]),
                 patch.object(deployment, "CHECKOUT", checkout),
-                patch.object(deployment, "output", side_effect=[folder, *3 * ['[{"Id":"sha256:test","Size":1024}]']]),
+                patch.object(deployment, "output", side_effect=[folder, *2 * ['[{"Id":"sha256:test","Size":1024}]']]),
                 patch.object(deployment, "check_gpu", return_value="空閒"),
                 patch.object(deployment, "run", return_value={"idle_rss_bytes": 1024}) as run,
             ):
                 deployment.main()
 
             self.assertEqual([call.args[2] for call in run.call_args_list], [
-                "python", "rust-cuda", "rust-tensorrt-prebuilt",
+                "rust-cuda", "rust-tensorrt-prebuilt",
             ])
             for call in run.call_args_list:
                 self.assertNotIn("snapshot_rss", call.kwargs)
                 self.assertFalse(any("SEGGPT_MEMORY_EXPERIMENT" in item for item in call.args[4]))
-            python, cuda, trt = [call.args[4] for call in run.call_args_list]
-            self.assertEqual(python, ("seggpt-i54-python-reference:local", "bike-packing-n1"))
+            cuda, trt = [call.args[4] for call in run.call_args_list]
             self.assertEqual(cuda[:3], (
                 "seggpt-i54-runtime:local", "--measure", "/ws/output/i39/models",
             ))
@@ -47,4 +46,4 @@ class DeploymentTest(unittest.TestCase):
                 self.assertIn("/ws/data/testset/target.png", command)
                 self.assertEqual(command[-2:], ("/ws/data/testset/ref.png", "/ws/data/testset/mask.png"))
             report = Path(folder) / "output/i54/official-runtime/runtime.json"
-            self.assertEqual(len(json.loads(report.read_text())), 3)
+            self.assertEqual(len(json.loads(report.read_text())), 2)

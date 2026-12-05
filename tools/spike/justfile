@@ -26,8 +26,7 @@ i35_relative := shell('''
 ''', i35_workspace, i35_repo)
 i35_checkout := clean("/ws" / i35_relative)
 i35_tools := "tools/onnx_export"
-i35_container := 'docker run --rm --user 0 -v "' + i35_workspace + ':/ws" -w "' + i35_checkout + '" -e SEGGPT_WORKSPACE=/ws -e PYTHONDONTWRITEBYTECODE=1 -e XDG_CACHE_HOME=/ws/.cache -e TMPDIR=/ws/.cache -e "PYTHONPATH=' + i35_checkout + '/src:' + i35_checkout + '/tools/onnx_export"'
-i35_gpu := "--device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro -e LD_LIBRARY_PATH=/usr/lib/wsl/lib"
+i35_container := 'docker run --rm --user 0 -v "' + i35_workspace + ':/ws" -w "' + i35_checkout + '" -e SEGGPT_WORKSPACE=/ws -e PYTHONDONTWRITEBYTECODE=1 -e XDG_CACHE_HOME=/ws/.cache -e TMPDIR=/ws/.cache -e "PYTHONPATH=' + i35_checkout + '/tools/onnx_export"'
 i35_image := "seggpt-rust-spike:local"
 
 onnx-build-image:
@@ -37,20 +36,8 @@ onnx-build-image:
 _onnx-cache:
     mkdir -p "{{i35_workspace}}/.cache"
 
-onnx-test *args: _onnx-cache
-    {{i35_container}} -e OMP_NUM_THREADS=2 {{i35_image}} bash -ec 'if ! python -c "import pytest"; then python -m pip install --no-cache-dir pytest==9.2.0; fi; exec python -m pytest -p no:cacheprovider "$@"' _ {{i35_tools}}/tests {{args}}
-
 onnx-testset: _onnx-cache
     {{i35_container}} {{i35_image}} python {{i35_tools}}/make_testset.py
-
-onnx-export n: _onnx-cache
-    {{i35_container}} {{i35_gpu}} {{i35_image}} python {{i35_tools}}/export_onnx.py --n {{n}}
-
-onnx-torch-ref prec *args: _onnx-cache
-    {{i35_container}} {{i35_gpu}} -e SEGGPT_PRECISION={{prec}} {{i35_image}} python {{i35_tools}}/torch_ref.py {{args}}
-
-onnx-ort-py *args: _onnx-cache
-    {{i35_container}} {{i35_gpu}} {{i35_image}} bash {{i35_tools}}/ort-env.sh {{i35_tools}}/ort_py.py {{args}}
 
 onnx-compare *args: _onnx-cache
     {{i35_container}} {{i35_image}} python {{i35_tools}}/compare.py {{args}}

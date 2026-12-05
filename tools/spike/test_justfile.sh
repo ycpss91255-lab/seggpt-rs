@@ -17,7 +17,7 @@ relative=$(realpath --relative-to="$workspace" "$checkout")
 expected_path="/ws/$relative"
 [[ "$direct" == "$imported" ]] || { echo "直接執行與匯入的 recipe 不一致"; exit 1; }
 [[ "$direct" == *"-w \"$expected_path\""* ]] || { echo "容器 checkout 路徑錯誤：$direct"; exit 1; }
-[[ "$direct" == *"PYTHONPATH=$expected_path/src:$expected_path/tools/onnx_export"* ]]
+[[ "$direct" == *"PYTHONPATH=$expected_path/tools/onnx_export"\"* ]]
 [[ "$direct" != *i35-pytest* ]]
 
 mkdir -p "$scratch/data/testset"

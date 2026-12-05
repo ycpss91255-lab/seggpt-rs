@@ -59,13 +59,13 @@ deploy-quant-audit:
     bash {{tools}}/audit.sh
 
 deploy-quant-load:
-    workspace=$(bash {{tools}}/workspace.sh);         docker run --rm --network none -e PYTHONDONTWRITEBYTECODE=1         -v "$workspace:/ws" -w "/ws/$(realpath --relative-to="$workspace" .)"         seggpt-rust-spike:local python {{tools}}/load_check.py
+    workspace=$(bash {{tools}}/workspace.sh); \
+        mkdir -p "$workspace/output/i44"; \
+        nice -n 10 docker run --cpus=4 --rm --network none -v "$workspace:/ws" \
+            -w "/ws/$(realpath --relative-to="$workspace" .)" {{onnx_export_image}} {{tools}}/load_check.py
 
 deploy-quant-runtime samples="3":
     PYTHONDONTWRITEBYTECODE=1 python3 {{tools}}/runtime.py --samples "{{samples}}"
-
-deploy-quant-runtime-slim samples="3":
-    PYTHONDONTWRITEBYTECODE=1 python3 {{tools}}/runtime.py --samples "{{samples}}" --modes python-slim
 
 deploy-quant-report:
     workspace=$(bash {{tools}}/workspace.sh); \
@@ -88,10 +88,6 @@ rust-runtime-smoke $model_dir:
 
 rust-memory-baseline samples="3":
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools/deploy_quant python3 tools/rust_memory/baseline.py --samples "{{samples}}"
-
-rust-memory-python-ort-pair samples="3":
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools/deploy_quant \
-        python3 tools/rust_memory/baseline.py --python-ort-pair --samples "{{samples}}"
 
 rust-memory-summary:
     workspace=$(bash {{tools}}/workspace.sh); \
