@@ -81,6 +81,9 @@ jobs:
         with:
           just-version: '1.59.0'
       - run: bash tools/onnx_export/tests/recipes.sh
+      - run: bash tools/spike/test_justfile.sh
+        env:
+          SEGGPT_WORKSPACE: ${{ github.workspace }}
       - run: nice -n 10 docker build --target test -t seggpt-onnx-export:test tools/onnx_export
       - run: nice -n 10 docker run --cpus=4 --rm --network none seggpt-onnx-export:test
 
