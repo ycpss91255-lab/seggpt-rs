@@ -19,8 +19,22 @@ permissions:
   contents: write
 
 jobs:
+  call-docker-build:
+    uses: ycpss91255-lab/base/.github/workflows/build-worker.yaml@v0.43.0-rc9
+    with:
+      image_name: seggpt
+      merge_group_same_repo: 'true'
+      context_path: docker
+      platforms: linux/amd64
+      build_runtime: true
+      # CI paths are relative to the checkout root. Compose uses ../rust.
+      build_contexts: |
+        rust_src=./rust
+      build_args: |
+        CARGO_BUILD_JOBS=4
+
   call-release:
-    needs: [rust, rust-runtime-image, onnx-export]
+    needs: [call-docker-build, rust, rust-runtime-image, onnx-export]
     if: startsWith(github.ref, 'refs/tags/')
     uses: ycpss91255-lab/base/.github/workflows/release-worker.yaml@v0.43.0-rc9
     with:
@@ -81,6 +95,11 @@ jobs:
         with:
           just-version: '1.59.0'
       - run: bash tools/onnx_export/tests/recipes.sh
+      - name: 檢查 base subtree、Rust 映像契約與 CI 設定
+        run: |
+          bash test/base_docker.sh
+          bash test/base_runtime.sh
+          bash test/base_ci.sh
       - run: bash tools/spike/test_justfile.sh
         env:
           SEGGPT_WORKSPACE: ${{ github.workspace }}
@@ -91,7 +110,7 @@ jobs:
     # merge queue 唯一的必要 check：needs 的 job 必須全部 success。
     name: ci-rollup
     if: always()
-    needs: [rust, rust-runtime-image, onnx-export]
+    needs: [call-docker-build, rust, rust-runtime-image, onnx-export]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
