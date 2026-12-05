@@ -1,115 +1,67 @@
-# seggpt
+# seggpt-rs
 
 **[English](../README.md)** | **[繁體中文](README.zh-TW.md)** | **[简体中文](README.zh-CN.md)** | **[日本語](README.ja.md)**
 
-SegGPT visual prompt セグメンテーション backend。target image と 1 つ以上の `(reference_image, reference_mask)` ペアを与えると、安定した Python API もしくは HTTP wrapper を介して raw mask を返す。モデル重みは BAAI SegGPT ViT-Large を使用。
-
-このリポジトリは純粋な推論のみを担う。Mask の完全性判定、bbox 計算、RLE エンコード、status code は下流 consumer の責任。
-
 ## アーキテクチャ
 
-3 層レイヤ、下から積み上がる:
+SegGPT は 1 組以上の参照画像とマスクを使って対象画像をセグメント化します。BAAI SegGPT ViT-Large の重みをモードと参照組数ごとに ONNX へエクスポートします。Rust が前処理と後処理を行い、ONNX Runtime（`ort`）で CUDA FP32 またはビルド済みの TensorRT EP context を使用します。HTTP API はマスク、クラス ID、推論時間、GPU arena のメモリ使用量を返します。
 
-| Layer | パス | 役割 |
-|---|---|---|
-| Layer 1 | `src/seggpt/runtime/` | カーネル — SegGPT model + service code（stateful `target` / `prompt` / `reset`）。内部利用、外部に露出しない。 |
-| Layer 2 | `src/seggpt/api/` | 安定した Python API: `SegGPTBackend.infer(target, refs, masks)` -> raw `{mask, class_id, inference_latency_ms, gpu_mem_mb}`。Stateless one-shot。下流 consumer が import すべきエントリポイント。 |
-| Layer 3 | `rust/seggpt_rs/src/bin/seggpt-http.rs` | 外部クライアント向けの Rust HTTP サービス。 |
+## クイックスタート
 
-## Quick Start
+Linux x86-64 では NVIDIA GPU コンテナを実行できる Docker、`just`、`curl` が必要です。`SEGGPT_WORKSPACE` にクローン先を含む作業ディレクトリを指定し、`output/i39/models/instance_n2.onnx` と `data/testset` 内の hmbb PNG を用意します。この例では参照画像とマスクを 2 組使います。
 
 ```bash
-cd docker
-just docker build        # devel image をビルド
-just docker build test   # lint + smoke test
-just docker run          # コンテナ起動（model + prompts をマウント）
+export SEGGPT_WORKSPACE=/path/to/workspace
 ```
 
-コンテナ内で Python API:
-
-```python
-from seggpt.api import SegGPTBackend
-
-backend = SegGPTBackend(
-    model_path="/workspace/model/seggpt_vit_large.pth",
-    config_path="/workspace/config/seggpt_vit_large.yaml",
-)
-result = backend.infer(target_image, reference_images, reference_masks)
-# {'mask': ndarray (C,H,W), 'class_id': ndarray, 'inference_latency_ms': float, 'gpu_mem_mb': float}
-```
-
-HTTP（Layer 3）の起動方法は [HTTP API](rust-http.md) を参照。
-
-`TESTSET` を hmbb PNG を含むテストセットのディレクトリに設定し、`instance 2` でサービスを起動します。
+入力を生成する場合は、作業ディレクトリ内の `model/` に `seggpt_vit_large.pth` を、`data/davis/` に `DAVIS-2017-trainval-480p.zip` を置き、リポジトリのルートで次のコマンドを実行します。
 
 ```bash
-curl --fail-with-body --silent --show-error http://localhost:8888/healthz
-curl --fail-with-body --silent --show-error http://localhost:8888/infer \
+just --justfile tools/spike/justfile onnx-build-image
+just --justfile rust/justfile api-model instance 2
+just --justfile tools/spike/justfile onnx-testset
+```
+
+x86-64 イメージをビルドし、CPU テストを実行してから、HTTP サービスを起動します。
+
+```bash
+just build
+just test
+MODEL_DIR="$SEGGPT_WORKSPACE/output/i39/models" just run instance 2
+```
+
+別の端末で同じ作業ディレクトリを指定します。`/healthz` が `{"status":"ok"}` を返したら、hmbb のリクエストを送信します。
+
+```bash
+export SEGGPT_WORKSPACE=/path/to/workspace
+TESTSET="$SEGGPT_WORKSPACE/data/testset"
+curl --fail-with-body --silent --show-error http://127.0.0.1:8888/healthz
+curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
     -F "target=@$TESTSET/hmbb_3.png" \
     -F "refs=@$TESTSET/hmbb_1.png" -F "refs=@$TESTSET/hmbb_2.png" \
     -F "masks=@$TESTSET/hmbb_1_mask.png" -F "masks=@$TESTSET/hmbb_2_mask.png" \
     -o http-mask.json
 ```
 
-## ディレクトリ構造
+レスポンスは `http-mask.json` に保存されます。モデルの引数を省略すると、`just run` は `instance_n1.onnx` を読み込みます。リクエストの項目、TensorRT EP context の起動方法、CLI とのピクセル単位の比較は HTTP API ガイドを参照してください。 [HTTP API](rust-http.md)
 
-```
-seggpt/
-├── docker/                      Docker 環境（base subtree）
-│   ├── .base/                   ycpss91255-lab/base からの git subtree
-│   ├── Dockerfile               per-repo Dockerfile
-│   ├── compose.yaml             setup.sh が自動生成（手動編集不可）
-│   ├── setup.toml               per-repo runtime 設定（.base/dist/setup.toml に重ねる）
-│   └── test/bats/smoke/         docker image smoke tests（bats）
-├── src/
-│   └── seggpt/                  Python package（`seggpt` として install）
-│       ├── runtime/             Layer 1 kernel（旧 SegGPT model + service から移植）
-│       ├── api/                 Layer 2 Python API（安定契約）
-│       └── server/              Python server の予約ディレクトリ
-├── third_party/
-│   └── detectron2/              detectron2 v0.6（git subtree）
-├── test/
-│   ├── unit/                    pytest unit tests
-│   ├── integration/             pytest integration tests
-│   └── smoke/                   pytest smoke tests
-└── doc/
-    ├── changelog/CHANGELOG.md
-    ├── test/TEST.md
-    └── README.{zh-TW,zh-CN,ja}.md
-```
+## Jetson AGX Orin
 
-## Linux x86-64 向け Rust 実行イメージ
-
-Rust の aarch64／Jetson 向け実行イメージは実機での検証が必要です。[#41](https://github.com/ycpss91255-lab/seggpt/issues/41) を参照してください。
-
-Docker で実行イメージをビルドし、別のコンテナで CPU テストを実行します。テストにはリポジトリ内の golden fixture を使用し、実行時はネットワークを無効にします。ビルドにはネットワーク接続が必要です。
+JetPack 6 aarch64 では Jetson ガイドに従ってクローン先とモデルを準備し、L4T コンテナと Rust バイナリをビルドします。CUDA と TensorRT の実行手順および実機測定については Jetson ガイドと次の issue を参照してください。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
 ```bash
-just rust-runtime-image --no-cache
-just rust-runtime-test --no-cache
+just jetson-image
+just jetson-build
 ```
 
-WSL2 で GPU スモークテストを実行する前に、`SEGGPT_WORKSPACE` 内のモデルディレクトリに `instance_n2.onnx` を配置します。既存の成果物を使うか、ワークスペースに `model/seggpt_vit_large.pth` を置いて次のコマンドでエクスポートします。
+## 精度と性能
 
-```bash
-# SEGGPT_WORKSPACE must contain this checkout.
-export SEGGPT_WORKSPACE=/path/to/workspace
-just --justfile tools/spike/justfile onnx-build-image
-just --justfile rust/justfile api-model instance 2
-```
+RTX 5070 Ti では Rust の CUDA と TensorRT FP32 の両方で、全 36 ケースのマスクが PyTorch FP32 とのピクセル一致率 ≥0.999 を達成しました。参照 2 組のデスクトップ sweep では、処理全体の中央値は CUDA で 239.03 ms、ビルド済み TensorRT で 204.76 ms でした。Orin の精度と処理時間は Jetson ガイドを参照してください。 [デスクトップの測定結果](rust-spike-report.md) · [実行イメージの測定結果](rust-runtime.md)
 
-スモークテストにモデルディレクトリを渡します。実行時に ONNX をマウントし、GPU がアイドル状態であることを確認してから、出力マスクを hmbb の期待マスクと比較します。合格基準は mIoU > 0.9 です。
+## Python バックエンド
 
-```bash
-just rust-runtime-smoke "$SEGGPT_WORKSPACE/output/i39/models"
-```
-
-結果は [Rust 実行イメージの計測](rust-runtime.md) を参照してください。
-
-## テスト
-
-詳細なテストインベントリは [TEST.md](test/TEST.md) を参照。
+Python 推論 API は `src/seggpt/api/` にあります。従来のコンテナ手順は `docker/` で `just docker build` と `just docker run` を実行します。 この手順はデフォルトではなく、Python 推論ランタイムは #20 で削除されます。 [Python コンテナガイド](../docker/README.md)
 
 ## ライセンス
 
-Apache-2.0。[LICENSE](../LICENSE) を参照。
+Apache-2.0. 参照 [LICENSE](../LICENSE).

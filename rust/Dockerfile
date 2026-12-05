@@ -29,10 +29,11 @@ COPY --from=native /native/ /opt/seggpt/
 COPY --from=build /src/target/release/seggpt-infer /src/target/release/seggpt_rs /usr/local/bin/
 ENV ORT_DYLIB_PATH=/opt/seggpt/ort/libonnxruntime.so.1.31.1 \
     LD_LIBRARY_PATH=/usr/lib/wsl/lib:/opt/seggpt/ort:/opt/seggpt/cuda:/opt/seggpt/trt
+FROM runtime-base AS runtime
+ENTRYPOINT ["seggpt-infer"]
+
 FROM runtime-base AS http-runtime
 COPY --from=build /src/target/release/seggpt-http /usr/local/bin/
 EXPOSE 8888
 ENTRYPOINT ["seggpt-http"]
-
-FROM runtime-base AS runtime
-ENTRYPOINT ["seggpt-infer"]
+CMD ["/models"]
