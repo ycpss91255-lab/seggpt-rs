@@ -1,0 +1,19 @@
+[[image.rules]]
+rule = "string:seggpt"
+
+[deploy]
+gpu_mode = "off"
+dri_groups = "off"
+
+[gui]
+mode = "off"
+
+[network]
+mode = "bridge"
+
+[lifecycle]
+restart = "no"
+
+[[additional_contexts]]
+name = "rust_src"
+source = "../rust"
