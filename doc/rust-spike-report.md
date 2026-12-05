@@ -112,27 +112,13 @@ Jetson AGX Orin 已驗證 Rust／ORT CUDA 與 TensorRT FP32。在 A、B 兩組�
 
 ## 重現
 
-從 repo 根目錄執行。備妥 workspace 資料、模型權重、`seggpt-rust-spike:local` 及容器內 TensorRT 動態函式庫。依 [Rust ORT](rust-ort.md) 設定 `SEGGPT_WORKSPACE`、`SEGGPT_TRT10_LIB_DIR` 與 `ONNX_CHECKOUT`。重跑前保留舊輸出，並確認 GPU 閒置。#35 指令來源為 `output/compare/summary.md`。
+從 repo 根目錄執行。先依 [ONNX 匯出流程](onnx-export.md) 準備 N=1、N=2 模型和 FP32 golden。沿用既有 N=4、N=8 模型可重跑 Rust sweep。執行 GPU 測試前依 [Rust ORT](rust-ort.md) 設定工作區、映像與 TensorRT 動態函式庫。
 
 ```sh
-spike() { just -f tools/spike/justfile "$@"; }
-spike onnx-test
-spike onnx-testset
-for n in 1 2 4 8; do spike onnx-export "$n"; done
-spike onnx-torch-ref fp32
-spike onnx-torch-ref tf32
-spike onnx-ort-py
-for n in 1 2 4 8; do
-  spike onnx-torch-ref fp32 --sweep --n "$n"
-  spike onnx-torch-ref tf32 --sweep --n "$n"
-  spike onnx-ort-py --sweep --n "$n"
-done
-spike onnx-compare
-
 just -f rust/justfile test
 just -f rust/justfile test-gpu
 just -f rust/justfile test-tensorrt
-just -f rust/justfile bench "$ONNX_CHECKOUT"
+just -f rust/justfile bench
 SEGGPT_BENCH_ROUNDS=/ws/output/rust-interleaved just -f rust/justfile compare
 ```
 
@@ -142,7 +128,6 @@ SEGGPT_BENCH_ROUNDS=/ws/output/rust-interleaved just -f rust/justfile compare
 mixed() { just -f tools/fp16_mixed/justfile "$@"; }
 mixed test
 mixed build
-mixed torch
 for mode in tensorrt tensorrt-fp16 tensorrt-fp16-layernorm strong-fp32 autocast attention-fp32 decoder-fp32 last4-fp32 early-mlp-fp16; do
   mixed trt "$mode"
 done

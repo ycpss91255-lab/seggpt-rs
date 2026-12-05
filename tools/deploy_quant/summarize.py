@@ -94,14 +94,14 @@ def summarize(out):
         "{pip-list,python-slim-pip-list}.json / cargo-tree.txt / *-native-libraries.txt",
         slim=f"{pip_count(slim_pip)} 個推論依賴（含遞移套件）" if slim_pip else "缺測")
     row("語言層漏洞（涵蓋不同，排除 OS 與原生函式庫）", audit_result(out, "pip-audit"), audit_result(out, "cargo-audit"),
-        "just deploy-quant-audit / bash tools/deploy_quant/audit.sh python-slim",
+        "just deploy-quant-audit（Rust）",
         "{pip,cargo,python-slim-pip}-audit.json / *audit-date.txt / rustsec-revision.txt",
         slim=audit_result(out, "python-slim-pip-audit"))
     scans = {name: data(out, f"trivy-{name}.json") for name in ("python", "python-slim", "rust")}
     if any(scans.values()):
         row("Trivy 映像漏洞（限可辨識套件）",
             image_scan_result(scans["python"]), image_scan_result(scans["rust"]),
-            "bash tools/deploy_quant/scan-images.sh python python-slim rust",
+            "bash tools/deploy_quant/scan-images.sh rust",
             "trivy-{python,python-slim,rust}.json / trivy-*-version.txt",
             slim=image_scan_result(scans["python-slim"]))
     load = data(out, "model-load.json") or {}
@@ -145,7 +145,7 @@ def summarize(out):
         rust = "\n".join(f"{mode} {runtime(mode, key, divisor)}"
                          for mode in ("cuda", "tensorrt-empty", "tensorrt-cached"))
         row(metric, runtime("python", key, divisor), rust,
-            "just deploy-quant-runtime / just deploy-quant-runtime-slim",
+            "just deploy-quant-runtime（Rust）",
             "runtime{,-python-slim}.json / 各模式日誌",
             slim=runtime("python-slim", key, divisor))
     (out / "rows.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n")

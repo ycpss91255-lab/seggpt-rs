@@ -13,10 +13,8 @@ seconds=${3:-600}
 cd "$workspace"
 
 image=${SEGGPT_JETSON_IMAGE:-seggpt-jetson:i11}
-torch_image=${SEGGPT_JETSON_TORCH_IMAGE:-seggpt-jetson:torch-i11}
 tool_dir="/ws/$relative/rust/jetson"
 tool_path="/ws/$relative/tools/deploy_quant"
-torch_path="$tool_path:/ws/$relative/src:/ws/$relative/tools/onnx_export"
 root="output/jetson-matrix/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$root" cache/clocks cache/jetson-models
 exec 9>cache/i11-gpu.lock
@@ -129,17 +127,6 @@ attempt_drop() {
     fi
 }
 
-run_torch() {
-    local precision=$1 n=$2 dest=$3
-    local -a launch=("${docker_gpu[@]}" -v "$workspace/models:/ws/model:ro"
-        -e "PYTHONPATH=$tool_dir:$torch_path" -e SEGGPT_WORKSPACE=/ws
-        -e PYTHONDONTWRITEBYTECODE=1 -e OMP_NUM_THREADS=4 -e "SEGGPT_PRECISION=$precision"
-        "$torch_image" env -u NVIDIA_TF32_OVERRIDE python3)
-    "${launch[@]}" -c 'import sys; from measure_run import run_measurement; run_measurement([sys.executable, *sys.argv[1:]])' \
-        "$tool_dir/torch_worker.py" --n "$n" --cold > "$dest/cold.json" 2> "$dest/cold.log"
-    "${launch[@]}" "$tool_dir/torch_worker.py" --n "$n" --output "/ws/$dest/cases"
-}
-
 prebuilt_cache() {
     local origin=$1
     grep -qiE '^after(:|[[:space:]]|$)' "$origin/ack-dropcaches" || return
@@ -157,11 +144,6 @@ run_sustain() {
             -e SEGGPT_JETSON_TRT_PROFILE=default "$image" \
             python3 "$tool_dir/sustain.py" "/ws/$dest" "$seconds" \
             "$runner" --ep tensorrt --model-dir /ws/cache/jetson-models --engine-cache "/ws/$prebuilt_engines"
-    elif [[ "$mode" == torch-fp32 ]]; then
-        "${docker_gpu[@]}" -v "$workspace/models:/ws/model:ro" \
-            -e "PYTHONPATH=$tool_dir:$torch_path" -e SEGGPT_WORKSPACE=/ws -e PYTHONDONTWRITEBYTECODE=1 \
-            -e OMP_NUM_THREADS=4 -e SEGGPT_PRECISION=fp32 "$torch_image" env -u NVIDIA_TF32_OVERRIDE \
-            python3 "$tool_dir/sustain.py" "/ws/$dest" "$seconds" python3 "$tool_dir/torch_worker.py"
     else
         "${docker_gpu[@]}" "$image" python3 "$tool_dir/sustain.py" "/ws/$dest" "$seconds" \
             "$runner" --ep "$mode" --model-dir /ws/cache/jetson-models --engine-cache "/ws/$dest/engines"
@@ -198,7 +180,7 @@ run_condition() {
         cp cache/clocks/ack-on "$restore_dir/"
     fi
     if [[ "$workload" != matrix ]]; then
-        local -a modes=(cuda tensorrt torch-fp32)
+        local -a modes=(cuda tensorrt)
         if [[ "$workload" == sustain-prebuilt ]]; then modes=(drop-default); fi
         for mode in "${modes[@]}"; do
             dest="$root/$condition/$mode/n1"
@@ -218,14 +200,11 @@ run_condition() {
                 printf '%s drop-%s N=%s %s\n' "$condition" "$profile" "$n" "$dest"
             done
         done
-        for mode in cuda tensorrt torch-fp32 torch-tf32; do
+        for mode in cuda tensorrt; do
             for n in 1 2; do
                 dest="$root/$condition/$mode/n$n"
                 cases="$dest/cases"
-                case "$mode" in
-                    torch-*) record "$condition" "$dest" run_torch "${mode#torch-}" "$n" "$dest"; cases="$cases/$mode" ;;
-                    *) record "$condition" "$dest" run_rust "$mode" "$n" "$dest" ;;
-                esac
+                record "$condition" "$dest" run_rust "$mode" "$n" "$dest"
                 summarize "$n" "$dest" "$cases"
                 summarize_deployment "$dest"
                 printf '%s %s N=%s %s\n' "$condition" "$mode" "$n" "$dest"

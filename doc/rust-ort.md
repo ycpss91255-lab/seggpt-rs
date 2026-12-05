@@ -48,17 +48,17 @@ ORT_LOG=info SEGGPT_ORT_PROFILE_PREFIX=/ws/output/rust-tensorrt/ort \
 /onnxruntime_src/onnxruntime/core/session/provider_bridge_ort.cc:2043 onnxruntime::Provider& onnxruntime::ProviderLibrary::Get() [ONNXRuntimeError] : 1 : FAIL : Failed to load library /opt/ort/lib/python3.11/site-packages/onnxruntime/capi/libonnxruntime_providers_tensorrt.so with error: libnvinfer.so.10: cannot open shared object file: No such file or directory
 ```
 
-從 #35 取得 `data/testset`、`output/onnx/seggpt_n{1,2,4,8}.onnx`、`output/torch-fp32`、`output/torch-tf32` 以及現有的 `output/ort-py`。正式交錯量測另需 #35 checkout 與 `model/seggpt_vit_large.pth`。可用 `just -f rust/justfile sweep cuda 4` 單獨量測 N=4，並將日誌保存為 `sweep-n4.log`。TensorRT 若發生錯誤，保留 `output/rust-tensorrt/run.log` 或對應的 sweep 日誌。
+從 #35 取得 `data/testset`、`output/onnx/seggpt_n{1,2,4,8}.onnx`、`output/torch-fp32`、`output/torch-tf32` 以及現有的 `output/ort-py`。可用 `just -f rust/justfile sweep cuda 4` 單獨量測 N=4，並將日誌保存為 `sweep-n4.log`。TensorRT 若發生錯誤，保留 `output/rust-tensorrt/run.log` 或對應的 sweep 日誌。
 
-交錯量測在 GPU 閒置且 TensorRT engine 已建好時執行。傳入 workspace 內 #35 的 checkout。若要開始新的量測，先移走既有的 `output/rust-interleaved`。若同一批次被中斷，可用 `SEGGPT_BENCH_RESUME=1` 接續，已完成 36 個案例和四組 sweep 的變體會保留。
+交錯量測在 GPU 閒置且 TensorRT engine 已建好時執行。若要開始新的量測，先移走既有的 `output/rust-interleaved`。若同一批次被中斷，可用 `SEGGPT_BENCH_RESUME=1` 接續，已完成 36 個案例和四組 sweep 的變體會保留。
 
 ```sh
 export SEGGPT_TRT10_LIB_DIR=/ws/.cache/trt10/tensorrt_libs
-just -f rust/justfile bench "$ONNX_CHECKOUT"
+just -f rust/justfile bench
 SEGGPT_BENCH_ROUNDS=/ws/output/rust-interleaved just -f rust/justfile compare
 ```
 
-每輪依序執行 Torch FP32、Torch TF32、Python ORT、Rust CUDA、Rust CUDA TF32、Rust TensorRT，起點逐輪移動兩個位置。每個案例、每輪暖機 3 次並保留 10 筆樣本。各表採相同 N 的所有樣本，分別報中位數、p10 和 p90。Rust 禁止 CPU EP fallback。Python ORT 沿用 #35 的 `disable_fallback()`，其作用是在推論失敗時禁止重新改用其他 provider 來重試。
+每輪執行 Rust CUDA、Rust CUDA TF32、Rust TensorRT，起點逐輪移動一個位置。每個案例、每輪暖機 3 次並保留 10 筆樣本。各表採相同 N 的所有樣本，分別報中位數、p10 和 p90。Rust 禁止 CPU EP fallback。
 
 - Rust `session.run` 從 tensor view 建立後開始至同步呼叫返回。端到端從已解碼影像開始，包含前處理、tensor view、推論與後處理。
 - Python ORT `session.run` 包含同步呼叫及其結果。端到端從已解碼影像開始，包含 NumPy 前處理、推論與後處理。

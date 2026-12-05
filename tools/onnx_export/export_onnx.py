@@ -3,9 +3,9 @@ import argparse
 
 from torch.onnx import symbolic_helper, symbolic_opset11
 
-from torch_model import ROOT, backend, torch
+from common import OUTPUT
+from torch_model import load_model, torch
 
-OUTPUT = ROOT / "output"
 SIDE = 448
 
 
@@ -69,7 +69,7 @@ def main():
     parser.add_argument("--n", type=int, choices=(1, 2, 4, 8), required=True)
     n = parser.parse_args().n
     torch.set_num_threads(4)
-    model = Inference(backend().service._predictor.model.cpu(), n).eval()
+    model = Inference(load_model(), n).eval()
     shape = (n, 3, SIDE * 2, SIDE)
     path = OUTPUT / "onnx" / f"seggpt_n{n}.onnx"
     path.parent.mkdir(parents=True, exist_ok=True)
