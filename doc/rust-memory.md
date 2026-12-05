@@ -171,25 +171,22 @@ Trivy 使用 #44 同一個 2026-12-02 19:16:36 UTC 快照，沿用 #44 的唯一
 
 ## 重現
 
-在 repo 根目錄執行。需要 #44 的精簡 Python 與 Rust 映像、#53 原始 runtime 映像，以及工作區內的案例、PyTorch FP32 結果和 ONNX 模型。新產生的 engine 位於工作區 `.cache/i54/`，量測產物位於 `output/i54/`。首次預建以新的 engine cache 起跑，以便 ORT 寫出 EPContext。
+在 repo 根目錄執行。需要 #44 的 Rust 映像、#53 原始 runtime 映像，以及工作區內的案例、PyTorch FP32 結果和 ONNX 模型。新產生的 engine 位於工作區 `.cache/i54/`，量測產物位於 `output/i54/`。首次預建以新的 engine cache 起跑，以便 ORT 寫出 EPContext。
 
 ```sh
 just rust-memory-baseline
 just rust-memory-summary
-just rust-memory-python-ort-pair
 just rust-memory-build
 just rust-memory-prebuild
 bash tools/rust_memory/check-pr53-images.sh
 just rust-memory-experiment-summary
-just rust-memory-scan python seggpt-i44-python-slim:local
 just rust-memory-scan rust-cuda seggpt-i54-pr53-linux:local
 just rust-memory-scan rust-tensorrt seggpt-i54-pr53-prebuilt:local
 ```
 
-正式映像由同一份 [rust/Dockerfile](../rust/Dockerfile) 建置。先準備 #39 的 `output/i39/models/instance_n{1,2}.onnx`、前述精簡 Python 參考映像及含 Python ORT 的工具映像。以下標籤與本次實測一致。
+正式映像由同一份 [rust/Dockerfile](../rust/Dockerfile) 建置。先準備 #39 的 `output/i39/models/instance_n{1,2}.onnx`及含 ORT 工具的映像。以下標籤與本次實測一致。
 
 ```sh
-docker tag seggpt-i44-python-slim:local seggpt-i54-python-reference:local
 docker tag seggpt-rust-spike:local seggpt-i54-toolchain:local
 docker build --target runtime -t seggpt-i54-runtime:local rust
 docker build --target runtime --build-arg TRT_BUILDER_RESOURCES=prebuilt -t seggpt-i54-runtime-prebuilt:local rust

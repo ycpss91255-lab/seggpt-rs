@@ -17,10 +17,13 @@ export SEGGPT_WORKSPACE=/path/to/workspace
 若需產生這些檔案，將 `seggpt_vit_large.pth` 放在工作區的 `model/`，並將 `DAVIS-2017-trainval-480p.zip` 放在 `data/davis/`，再從 repo 根目錄執行下列指令。
 
 ```bash
+just onnx-export-image
 just --justfile tools/spike/justfile onnx-build-image
 just --justfile rust/justfile api-model instance 2
 just --justfile tools/spike/justfile onnx-testset
 ```
+
+[ONNX 匯出與 FP32 golden](onnx-export.md)
 
 建置 x86-64 映像、執行 CPU 測試，再啟動 HTTP 服務。
 
@@ -57,10 +60,6 @@ just jetson-build
 ## 精度與效能
 
 在 RTX 5070 Ti 上，Rust CUDA 與 TensorRT FP32 對 PyTorch FP32 的遮罩像素一致率均有 36/36 案達到 ≥0.999。桌機雙參考 sweep 的端到端中位數為 CUDA 239.03 ms、預建 TensorRT 204.76 ms。Orin 的精度與延遲另見 Jetson 文件。 [桌機量測報告](rust-spike-report.md) · [執行映像量測](rust-runtime.md)
-
-## Python 後端
-
-Python 推論 API 保留在 `src/seggpt/api/`。可在 `docker/` 下執行 `just docker build` 與 `just docker run`，沿用原本的容器流程。 這是非預設路徑，#20 將移除 Python 推論執行環境。 [Python 容器文件](../docker/README.md)
 
 ## 授權
 
