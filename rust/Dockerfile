@@ -1,4 +1,6 @@
-FROM rust:1.92.0-bookworm AS build
+ARG RUST_IMAGE=rust:1.92.0-bookworm
+FROM ${RUST_IMAGE} AS build
+ARG CARGO_BUILD_JOBS=4
 WORKDIR /src
 COPY seggpt_rs/ /src/
 RUN cargo build --release --locked --bins
@@ -13,14 +15,9 @@ COPY runtime-smoke.py /usr/local/lib/runtime-smoke.py
 ENTRYPOINT ["python", "/usr/local/lib/runtime-smoke.py"]
 
 FROM python:3.11-slim-bookworm AS native
-RUN pip install --no-cache-dir 'onnxruntime-gpu[cuda,cudnn]==1.31.1' 'tensorrt-cu13-libs==10.16.1.11'
 ARG TRT_BUILDER_RESOURCES=linux
-COPY copy-trt-runtime.sh /usr/local/bin/copy-trt-runtime.sh
-RUN set -eu; site=/usr/local/lib/python3.11/site-packages; \
-    mkdir -p /native/ort /native/cuda /native/trt; \
-    cp -a "$site"/onnxruntime/capi/libonnxruntime*.so* /native/ort/; \
-    for dir in "$site"/nvidia/*/lib; do cp -a "$dir"/lib*.so* /native/cuda/; done; \
-    bash /usr/local/bin/copy-trt-runtime.sh "$site/tensorrt_libs" /native/trt "$TRT_BUILDER_RESOURCES"
+COPY install-native-runtime.sh copy-trt-runtime.sh /usr/local/bin/
+RUN bash /usr/local/bin/install-native-runtime.sh "$TRT_BUILDER_RESOURCES"
 
 FROM ubuntu:24.04 AS runtime-base
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libstdc++6 && \

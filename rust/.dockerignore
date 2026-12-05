@@ -9,3 +9,4 @@
 !seggpt_rs/tests/**
 !runtime-smoke.py
 !copy-trt-runtime.sh
+!install-native-runtime.sh
