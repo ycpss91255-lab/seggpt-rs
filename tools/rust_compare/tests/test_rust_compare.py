@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +11,14 @@ from compare import aggregate, mask_metrics, preproc_difference
 
 
 class CompareTest(unittest.TestCase):
+    def scratch_directory(self):
+        return tempfile.TemporaryDirectory()
+
+    def test_scratch_directory_uses_configured_root(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(tempfile, "tempdir", root):
+            with self.scratch_directory() as directory:
+                self.assertEqual(Path(directory).parent, Path(root))
+
     def test_agreement_boundary_and_iou(self):
         base = np.ones((1, 1000), dtype=bool)
         observed = base.copy()
@@ -36,7 +44,7 @@ class CompareTest(unittest.TestCase):
         )
 
     def test_interleaved_report_reads_first_round_accuracy_and_all_timings(self):
-        with TemporaryDirectory(dir="/ws/.cache") as directory:
+        with self.scratch_directory() as directory:
             root = Path(directory)
             rounds = tuple(root / f"round-{n}" for n in (1, 2, 3))
             for n, round_dir in enumerate(rounds, 1):
@@ -53,7 +61,7 @@ class CompareTest(unittest.TestCase):
                 self.assertEqual(result[2]["end_to_end_ms"], [1] * 10 + [2] * 10 + [3] * 10)
 
     def test_cpu_acceptance_requires_results_for_every_case(self):
-        with TemporaryDirectory(dir="/ws/.cache") as directory:
+        with self.scratch_directory() as directory:
             root = Path(directory)
             (root / "cases.json").write_text(
                 json.dumps([{"id": "hmbb", "gt": "gt.png", "refs": [{}]}])
@@ -78,7 +86,7 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(report["sweep"], {})
 
     def test_cpu_acceptance_can_select_one_case(self):
-        with TemporaryDirectory(dir="/ws/.cache") as directory:
+        with self.scratch_directory() as directory:
             root = Path(directory)
             (root / "cases.json").write_text(
                 json.dumps([{"id": "bike-packing-n1"}, {"id": "hmbb"}])
@@ -93,7 +101,7 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(set(json.loads(report.read_text())["cases"]), {"bike-packing-n1"})
 
     def test_cpu_acceptance_fails_below_agreement_threshold(self):
-        with TemporaryDirectory(dir="/ws/.cache") as directory:
+        with self.scratch_directory() as directory:
             root = Path(directory)
             (root / "cases.json").write_text(json.dumps([
                 {"id": case_id, "gt": "gt.png", "refs": [{}]}
