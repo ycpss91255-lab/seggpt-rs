@@ -1,3 +1,6 @@
+mod runtime_options;
+use runtime_options::RuntimeEp;
+
 use axum::{
     body::Bytes,
     extract::{
@@ -254,8 +257,18 @@ fn loaded_model<'a, T>(
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut args = std::env::args().skip(1).peekable();
-    let tensorrt = args.next_if_eq("--tensorrt-context").is_some();
-    let usage = "用法：seggpt-http [--tensorrt-context] MODEL_DIR [MODE N ...]";
+    let mut backend = None;
+    loop {
+        if args.next_if_eq("--tensorrt-context").is_some() {
+            RuntimeEp::select(&mut backend, RuntimeEp::TensorRtContext)?;
+        } else if args.next_if_eq("--ep").is_some() {
+            RuntimeEp::select(&mut backend, RuntimeEp::parse_ep(args.next().as_deref())?)?;
+        } else {
+            break;
+        }
+    }
+    let backend = backend.unwrap_or(RuntimeEp::Cuda);
+    let usage = "用法：seggpt-http [--ep cpu|cuda | --tensorrt-context] MODEL_DIR [MODE N ...]";
     let directory = args.next().ok_or(usage)?;
     if matches!(directory.as_str(), "--help" | "-h") {
         println!("{usage}");
@@ -274,11 +287,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         configs.push((Mode::Instance, 1));
     }
     let prepare = move |kind, count| -> Result<SegGpt, Box<dyn Error + Send + Sync>> {
-        let mut model = if tensorrt {
-            SegGpt::with_tensorrt_context(&directory)
-        } else {
-            SegGpt::new(&directory)
-        };
+        let mut model = backend.model(&directory);
         model.prepare(kind, count)?;
         Ok(model)
     };

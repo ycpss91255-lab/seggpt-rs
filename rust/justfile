@@ -45,6 +45,16 @@ compare:
 bench: build
     bash "{{source_directory()}}/bench.sh" "{{workspace}}" "{{source_directory()}}"
 
+# 比對 #35 案例、PyTorch FP32 golden 與既有 CUDA FP32 結果。
+cpu-accept case="":
+    docker build --target runtime -t seggpt-i24-cpu:local "{{source_directory()}}"
+    args=(); if [[ -n "$1" ]]; then args+=(--case "$1"); fi; \
+        docker run --rm --network none -v "{{workspace}}:/ws" --entrypoint seggpt_rs \
+        seggpt-i24-cpu:local --ep cpu --dump-preproc "${args[@]}"
+    args=(); if [[ -n "$1" ]]; then args+=(--case "$1"); fi; \
+        docker run --rm --network none -v "{{workspace}}:/ws" -e PYTHONDONTWRITEBYTECODE=1 \
+        seggpt-rust-spike:local python "{{api_checkout}}/tools/rust_compare/compare.py" --cpu "${args[@]}"
+
 _cache:
     mkdir -p "{{workspace}}/.cache/cargo-registry" "{{workspace}}/.cache/issue36-cargo"
     ln -sfn ../cargo-registry "{{workspace}}/.cache/issue36-cargo/registry"

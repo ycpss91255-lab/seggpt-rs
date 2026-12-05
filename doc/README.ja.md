@@ -48,6 +48,14 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 レスポンスは `http-mask.json` に保存されます。モデルの引数を省略すると、`just run` は `instance_n1.onnx` を読み込みます。リクエストの項目、TensorRT EP context の起動方法、CLI とのピクセル単位の比較は HTTP API ガイドを参照してください。 [HTTP API](rust-http.md)
 
+## CPU モード
+
+`seggpt-infer` と `seggpt-http` の `--ep cpu` は、GPU を使わない受け入れテスト用です。Ryzen 9 5950X で参照画像とマスクを 1 組使用した場合、推論だけで画像 1 枚あたり約 4.5 秒かかるため、デプロイには適していません。テストの実行前に、評価データと PyTorch FP32 の参照結果を用意してください。[CPU の設定と測定結果](rust-cpu.md)
+
+```bash
+just cpu-accept
+```
+
 ## Jetson AGX Orin
 
 JetPack 6 aarch64 では Jetson ガイドに従ってクローン先とモデルを準備し、L4T コンテナと Rust バイナリをビルドします。CUDA と TensorRT の実行手順および実機測定については Jetson ガイドと次の issue を参照してください。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)

@@ -48,6 +48,14 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 The response is saved to `http-mask.json`. With no model arguments, `just run` loads `instance_n1.onnx`. For request fields, TensorRT EP context startup, and CLI pixel comparison, see the HTTP API guide. [HTTP API](doc/rust-http.md)
 
+## CPU mode
+
+Use `--ep cpu` with `seggpt-infer` or `seggpt-http` for acceptance testing without a GPU. On a Ryzen 9 5950X, inference with one reference pair took about 4.5 seconds per image, making this mode unsuitable for deployment. Prepare the evaluation data and PyTorch FP32 golden results before running the acceptance check. [CPU setup and measurements](doc/rust-cpu.md)
+
+```bash
+just cpu-accept
+```
+
 ## Jetson AGX Orin
 
 On JetPack 6 aarch64, place the checkout and models in the workspace described in the Jetson guide, then build the L4T container and Rust binaries. See the guide and issue for CUDA and TensorRT inference steps and measurements. [Jetson guide](doc/rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
