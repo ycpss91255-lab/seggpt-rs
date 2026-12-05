@@ -43,21 +43,21 @@ Instance 對每個輸出類別執行一次 forward。Semantic 依面積及輸入
 在 repo 根目錄執行。沿用 spike 的 workspace、資料集、權重、Rust 1.92 cache 和 `seggpt-rust-spike:local` 映像。可用 `SEGGPT_WORKSPACE` 指定工作區。CUDA FP32 關閉 TF32。
 
 ```sh
+just onnx-export-image
 just -f rust/justfile test-api
 for mode in instance semantic; do
   for n in 1 2 3 4 8; do
     just -f rust/justfile api-model "$mode" "$n"
   done
 done
-just -f rust/justfile api-reference
 just -f rust/justfile test-api-gpu
 ```
 
-CPU recipe 重新產生 fixture 並用 `cmp` 檢查位元一致。兩個 GPU recipe 都先執行 `nvidia-smi`，請確認 GPU 閒置。PyTorch 參考遮罩與 ONNX 存於工作區 `output/i39/`，逐案例驗收表也寫到同一目錄的 `summary.md`。
+CPU 測試使用 repo 內的固定 fixture。GPU 測試先執行 `nvidia-smi`，請確認 GPU 閒置。PyTorch 參考遮罩與 ONNX 存於工作區 `output/i39/`，逐案例驗收表也寫到同一目錄的 `summary.md`。
 
 ## RTX 5070 Ti／WSL2 驗收
 
-DAVIS 使用 spike 的 35 個案例。Semantic 明確提供前景與背景兩個類別，instance 用單一前景類別。額外的 N=3、4、8 案例交替使用同一個 DAVIS 序列的兩個不同參考幀。N=3 每張 ref 明確指定 ID `[0, 2, -7]`，驗證稀疏類別與負 ID 忽略。N=4、8 使用前景與背景。GPU 驗收讀取 `api-reference` 產生的案例清單與遮罩。像素一致率按案例在全 CHW 遮罩取平均。hmbb 使用 repo 整合測試的期望遮罩和 > 0.9 門檻。
+DAVIS 使用 spike 的 35 個案例。Semantic 明確提供前景與背景兩個類別，instance 用單一前景類別。額外的 N=3、4、8 案例交替使用同一個 DAVIS 序列的兩個不同參考幀。N=3 每張 ref 明確指定 ID `[0, 2, -7]`，驗證稀疏類別與負 ID 忽略。N=4、8 使用前景與背景。GPU 驗收讀取既有的 FP32 案例清單與遮罩。像素一致率按案例在全 CHW 遮罩取平均。hmbb 使用 repo 整合測試的期望遮罩和 > 0.9 門檻。
 
 | 模式 | DAVIS 達標案例 | DAVIS 最低一致率 | N=3 明確 ID | N=4 雙類別 | N=8 雙類別 |
 | --- | ---: | ---: | ---: | ---: | ---: |

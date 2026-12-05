@@ -17,10 +17,13 @@ export SEGGPT_WORKSPACE=/path/to/workspace
 入力を生成する場合は、作業ディレクトリ内の `model/` に `seggpt_vit_large.pth` を、`data/davis/` に `DAVIS-2017-trainval-480p.zip` を置き、リポジトリのルートで次のコマンドを実行します。
 
 ```bash
+just onnx-export-image
 just --justfile tools/spike/justfile onnx-build-image
 just --justfile rust/justfile api-model instance 2
 just --justfile tools/spike/justfile onnx-testset
 ```
+
+[ONNX エクスポートと FP32 golden](onnx-export.md)
 
 x86-64 イメージをビルドし、CPU テストを実行してから、HTTP サービスを起動します。
 
@@ -57,10 +60,6 @@ just jetson-build
 ## 精度と性能
 
 RTX 5070 Ti では Rust の CUDA と TensorRT FP32 の両方で、全 36 ケースのマスクが PyTorch FP32 とのピクセル一致率 ≥0.999 を達成しました。参照 2 組のデスクトップ sweep では、処理全体の中央値は CUDA で 239.03 ms、ビルド済み TensorRT で 204.76 ms でした。Orin の精度と処理時間は Jetson ガイドを参照してください。 [デスクトップの測定結果](rust-spike-report.md) · [実行イメージの測定結果](rust-runtime.md)
-
-## Python バックエンド
-
-Python 推論 API は `src/seggpt/api/` にあります。従来のコンテナ手順は `docker/` で `just docker build` と `just docker run` を実行します。 この手順はデフォルトではなく、Python 推論ランタイムは #20 で削除されます。 [Python コンテナガイド](../docker/README.md)
 
 ## ライセンス
 
