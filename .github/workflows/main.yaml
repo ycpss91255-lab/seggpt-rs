@@ -83,6 +83,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: '1.59.0'
+      - name: 檢查預設 just recipe
+        run: bash rust/tests/default-recipes.sh
       - name: 建置並檢查預設 Rust HTTP 映像
         run: |
           docker build -t seggpt-http:local rust
