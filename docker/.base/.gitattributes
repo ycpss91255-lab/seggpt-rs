@@ -1,0 +1,62 @@
+# managed by template: line endings begin (do not remove)
+# Text files are LF in the repository and in every checkout, whatever the
+# local core.autocrlf is. This block is template-owned and is rewritten on
+# upgrade: put a repo's own rules BELOW the end marker, where they win
+# (the last matching line decides).
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.7z binary
+*.bin binary
+*.bmp binary
+*.bz2 binary
+*.deb binary
+*.dll binary
+*.exe binary
+*.gif binary
+*.gz binary
+*.ico binary
+*.jpeg binary
+*.jpg binary
+*.otf binary
+*.pdf binary
+*.png binary
+*.so binary
+*.tar binary
+*.tgz binary
+*.ttf binary
+*.webp binary
+*.whl binary
+*.woff binary
+*.woff2 binary
+*.xz binary
+*.zip binary
+# managed by template: line endings end (do not remove)
+
+# The changelog is one file per 0.Y series (doc/changelog/vX.Y.md) behind an
+# index (doc/changelog/CHANGELOG.md). Both are append-only and both are
+# named: [Unreleased] moved into the series file being written, so a pattern
+# naming only CHANGELOG.md would leave the one file branches actually append
+# to on the default three-way merge.
+#
+# The pattern is NOT the whole directory. A union merge cannot conflict --
+# git keeps both sides of every overlapping hunk and marks nothing -- which
+# is right for a log and wrong for prose. doc/changelog/CONVENTIONS.md is
+# prose, and no gate in this repo reads it outside its changelog-categories
+# marker block, so a union-merged duplicate paragraph there would ship
+# unremarked. `doc/changelog/*.md` would have covered it; `v[0-9]*.md` names
+# the series files and nothing else.
+doc/changelog/CHANGELOG.md merge=union
+doc/changelog/v[0-9]*.md merge=union
+
+# The go.mod oracle fixtures are byte-exact inputs: crlf.mod holds CRLF line
+# endings on purpose, and a checkout or commit that normalised them would
+# test a different file than Go measured (base#1463).
+test/fixtures/gomod/*.mod -text
+
+# The config-gen tables corpus holds a CRLF fixture on purpose; a checkout or
+# commit that normalised it would feed the walk an LF file (base#1469).
+dockerfile/config-gen/testdata/corpus/s1/crlf.toml -text
+# The locator lex fixture holds CRLF line ends on purpose (base#1442);
+# core.autocrlf=input would commit them as LF and drop the case.
+dockerfile/config-gen/testdata/corpus/s6/s6_loc_lex.toml -text

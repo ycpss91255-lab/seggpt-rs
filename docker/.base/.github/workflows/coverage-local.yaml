@@ -1,0 +1,216 @@
+name: Coverage (local parallel kcov)
+
+# Opt-in validation of `test.sh --coverage-local` on the org's self-hosted
+# runner. base#726.
+#
+# -- What this is, and what it deliberately is NOT ----------------------
+#
+# It is NOT part of the PR gate. Production `self-test.yaml` stays on the
+# GitHub-hosted shard matrix, and nothing here is in `ci-rollup`'s `needs:`.
+# One self-hosted runner is a single point of failure and a contention
+# point: a required check that queues behind whatever else is on that
+# machine is a required check that can be blocked by an unrelated job, and
+# a machine that is down blocks every merge in the org. The hosted matrix
+# has neither property.
+#
+# What it IS: the only place the in-job parallel mode can be exercised on
+# hardware it was written for. `--coverage-local` runs N concurrent kcov
+# processes over the shared time-balanced partition; on a two-core hosted
+# runner that measures nothing, because the mode's whole premise is a fat
+# machine where the shard MATRIX buys nothing (one runner runs one job at a
+# time, so eight matrix entries run one after another).
+#
+# It also runs `just test go` (`config-gen`), the Go gates and the redpath,
+# on the machine kind the hosted runners are not.
+#
+# -- Why it is manual ---------------------------------------------------
+#
+# `workflow_dispatch` only. A schedule or a push trigger would put a shared
+# developer workstation on the path of an automatic run, which is the
+# contention this mode was scoped away from. Someone asks for it when they
+# want the measurement.
+#
+# -- The fork guard -----------------------------------------------------
+#
+# The org's runner is registered at org level with `allows_public_repositories:
+# true`, and this repo is public. A job that can land there must be guarded
+# to same-repository events or a fork PR's attacker-authored workflow runs
+# as the runner user on that machine. The condition below is the canonical
+# one `script/test/drivers/self_hosted_guard.sh` requires of EVERY
+# self-hosted-eligible job in this tree; `workflow_dispatch` passes it on
+# the first disjunct without ever reading a pull_request payload.
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: >-
+          Concurrent kcov processes. Empty = nproc on the runner.
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# One at a time on one machine. Two concurrent runs would each start nproc
+# kcov processes on the same host and measure each other's contention
+# rather than the mode.
+#
+# So the group interpolates NOTHING. A `${{ github.ref }}` in it would be
+# per-ref serialisation, which is not the property above: the normal use is
+# a dispatch on the branch under test beside one on `main`, and those are
+# two refs, two groups, and one runner. The machine is what is scarce here,
+# and nothing about the machine appears in the ref.
+#
+# Queue rather than cancel: a cancelled run leaves a half-written kcov tree
+# and orphaned compose artifacts on a shared workstation, and the run that
+# displaced it is measuring a machine that is still collecting.
+concurrency:
+  group: coverage-local
+  cancel-in-progress: false
+
+jobs:
+  coverage-local:
+    name: Full-suite kcov, ${{ inputs.jobs || 'nproc' }} parallel processes
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.event_name != 'merge_group' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, gpu]
+    # This bounds the WORST LEGAL DISPATCH, not the fast one. On the
+    # 32-core machine ADR-00000008's Measurement was taken on, the default
+    # (nproc, 32 slices) finished in 299 s, but `jobs: 1` is a legal input
+    # here and is the one an operator picks to reproduce the serial figure:
+    # that control run took 2022 s, 34 minutes. The headroom on top is a
+    # multiple rather than a margin for two reasons that are properties of
+    # this runner, not of the mode -- no TEST_TOOLS_IMAGE is pinned below,
+    # so a checkout whose tooling Dockerfile moved builds the image before
+    # it measures anything, and the concurrency group serialises this
+    # workflow against itself but NOT against the other tenants of a shared
+    # workstation. ~2.6x the measured worst case. The bound is here to
+    # catch a HANG before GitHub's six-hour default does, not to police a
+    # slow run.
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Run the full suite as parallel kcov processes
+        # A step bound below the job's 90, so a hang fails THIS step with
+        # its log before the job bound cancels the job and names no step
+        # (base#1413). About twice the 34-minute control run measured
+        # above, plus room for the image build this step may do first.
+        timeout-minutes: 75
+        env:
+          JOBS: ${{ inputs.jobs }}
+        # The mode, through the same entry an operator uses. No
+        # TEST_TOOLS_IMAGE is pinned: test.sh derives the content-hash
+        # tooling tag for this checkout and builds it if it is absent,
+        # which is what keeps the image this run consumes one produced
+        # from this checkout's Dockerfile.
+        run: |
+          set -euo pipefail
+          if [[ -n "${JOBS}" ]]; then
+            ./script/test/test.sh --coverage-local --jobs "${JOBS}"
+          else
+            ./script/test/test.sh --coverage-local
+          fi
+
+      - name: The run must certify itself as whole-suite
+        # The reason the mode exists. `just release coverage-badge`
+        # publishes only `scope=full`, and the scope is DERIVED from
+        # coverage/timings.tsv rather than from the invocation -- so a
+        # parallel run whose merged manifest lost a slice's specs stamps
+        # `partial` and is refused exactly like a shard. Asserting it here
+        # is what makes this workflow a validation rather than a demo.
+        run: |
+          set -euo pipefail
+          stamp=coverage/.head-sha
+          if [[ ! -f "${stamp}" ]]; then
+            echo "no provenance stamp under ${stamp}" >&2
+            exit 1
+          fi
+          cat "${stamp}"
+          grep -qx 'scope=full' "${stamp}"
+
+      - name: Coverage verdict
+        # The ONE coverage verdict (base#1411): the hosted coverage-gate job
+        # runs the identical verdict line below, `just test coverage-gate`
+        # runs this whole script verbatim, and coverage_gate_spec.bats fails
+        # if any of them drift apart. The floor runs
+        # over the ONE merged report this mode produces instead of over N
+        # shard artifacts -- if the merge were a sum or an average rather
+        # than a union, this is where the number would disagree with the
+        # matrix's. The union check reads coverage/timings.tsv, the run
+        # manifest of the slices, and names any spec that ran in none.
+        run: |
+          set -euo pipefail
+          manifest=coverage/timings.tsv
+          run_dirs=(coverage/)
+          bash ./script/test/drivers/coverage_gate.sh --verdict "${manifest}" "${run_dirs[@]}"
+
+  config-gen:
+    name: Config-gen Go gates on self-hosted (base#1462)
+    # The canonical fork guard, the same one coverage-local carries above:
+    # self_hosted_guard.sh requires it of every self-hosted-eligible job.
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.event_name != 'merge_group' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, gpu]
+    # `just test go`: the two recipes self-test.yaml's `config-gen-gates` and
+    # `config-gen-redpath` jobs run (ADR-00000039).
+    # self_test_yaml_spec.bats compares this job whole -- keys, `if`,
+    # runs-on, steps, each step against a literal the spec holds -- and
+    # this workflow's top-level keys, so no edit to this workflow can
+    # change how bash starts that command. 74 docker builds of a small
+    # module (as the hosted job says); a ceiling, not a budget. 120, not
+    # 60, for the base#1467 measurement the hosted job records.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the pinned just version
+        id: just-pin
+        # Copied from self-test.yaml's acceptance job, which carries the
+        # rationale; the parity spec holds the two equal.
+        run: |
+          set -euo pipefail
+          version="$(./dist/script/base/just-version.sh)"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install just (container-ops entry point)
+        env:
+          JUST_VERSION: ${{ steps.just-pin.outputs.version }}
+        run: ./script/ci/install-just.sh "${JUST_VERSION}"
+
+      - name: Check the just on PATH is the pin
+        run: |
+          set -euo pipefail
+          observed="$(just --version)"
+          ./script/ci/test-tools-pins.sh check JUST_VERSION "${observed}"
+          echo "just: ${observed}, which is the pin"
+
+      - name: Run the config-gen gates
+        # The mutation baseline (base#1464) diffs against HEAD^1 on a main
+        # push and against the merge-base with origin/main otherwise.
+        env:
+          CONFIG_GEN_MUTATION_CONTEXT: "${{ github.ref == 'refs/heads/main' && 'main-push' || 'pr' }}"
+        run: just test go
+
+      - name: Run the required-kill mutation roster
+        # The whole roster, ungated. Its jobs are held by the self_test_yaml_spec
+        # case "the required-kill roster runs once per mutation-roster leg".
+        run: just test mutation-required
+
+# No reclaim step. `script/test/test.sh` arms an EXIT-trap sweep of
+# orphaned compose projects on every dispatch it makes, pass or fail, so
+# this run collects after itself already. The hosted jobs' extra
+# `script/ci/reclaim.sh --stale` pass exists to catch the artifacts a
+# CANCELLED run leaves on a shared machine, and it is deliberately not
+# copied here: this workflow stamps no `base.ci.run` label, so a stale
+# sweep from it would be reaching for artifacts belonging to the other
+# tenants of that workstation rather than to itself.

@@ -1,0 +1,2492 @@
+name: CI
+
+# `pull_request:` carries no branch filter, and that is load-bearing
+# rather than incidental: the upstream-release watch opens its proposals
+# on `watch/<tool>-<version>` branches, and the CI run this trigger starts
+# on them is the entire answer to "does this version break us". Adding a
+# `branches:` list here would leave every one of those proposals with zero
+# checks -- which reads as nothing-is-wrong, the exact silence the watch
+# exists to end. self_test_yaml_spec.bats asserts the absence.
+on:
+  push:
+    branches: [main, master]
+    tags:
+      - 'v*'
+  pull_request:
+  # The merge queue runs all but the release-only jobs on the queued group
+  # before it reaches main.
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+# ── Run identity: the one value every name this workflow creates is keyed
+# to ─────────────────────────────────────────────────────────────────────
+#
+# Nothing below collides TODAY only because `runs-on: ubuntu-latest` hands
+# every job a fresh single-tenant VM. The moment two jobs share a machine
+# -- the self-hosted direction ADR-00000008's amendment and the
+# coverage-gate job already describe -- a run-agnostic test-tools tag and
+# a checkout-path-derived compose project are the SAME name in both jobs,
+# and the loser silently runs the winner's image.
+#
+# `github.run_id` is unique per run and `github.run_attempt` separates a
+# re-run from the attempt that preceded it. Neither a timestamp (two jobs
+# starting in the same second collide, and it cannot be traced back to a
+# run) nor `github.sha` (shared by every job of a run AND identical across
+# a re-run -- exactly when a stale leftover would be reused) has both
+# properties. Both appear in the Actions UI, so a leftover artifact names
+# the run that created it.
+#
+# Applied UNCONDITIONALLY, not gated on "is this runner shared": there is
+# no signal for that until the migration lands, and a conditional cannot
+# be forgotten at migration time only if someone remembers to flip it.
+# The cost is a longer tag in the logs; the value is in the UI either way.
+#
+# ONE source, three surfaces. `TEST_TOOLS_IMAGE` and
+# `COMPOSE_PROJECT_NAME` are honoured verbatim by script/test/test.sh
+# (#893 / #896), and `CI_RUN_KEY` keys the acceptance scaffold's directory
+# name plus the ownership label on the loaded test-tools image. The
+# `github` expression is spelled once per name rather than once per job
+# because a workflow-level `env:` block cannot read the `env` context --
+# GitHub resolves the whole block against `github` only.
+# ── The default grant, written down ───────────────────────────────────
+#
+# Of the jobs below, three declare a `permissions:` block of their own
+# (`release` needs `contents: write` to publish a tag's release,
+# `worker-selftest` hands the reusable worker a read-only token, and
+# `classify` adds `pull-requests: read` to read the merge queue on a
+# merge_group run, base#1587). Every
+# other job used to take whatever the repository's Settings page said, and
+# the page says read -- so the posture was right and no reader of this tree
+# could tell, because a checkbox leaves no diff and no spec can assert it.
+# This block is that setting, stated here, where it is reviewed with the
+# workflow that depends on it (#1116).
+#
+# `contents: read` and nothing else is the whole demand. Nothing here
+# authenticates to a registry (the rolling tooling image is pulled
+# anonymously), nothing reads `secrets.*`, and nothing calls the API: the
+# actions in use are `checkout` (contents), `cache` and `*-artifact` (the
+# run's own runtime token, not this one) and the two docker actions (the
+# GHA cache, same token). So every scope other than `contents` is dropped
+# rather than left at the default's read.
+#
+# A job-level block REPLACES this one rather than intersecting with it, so
+# `release`'s `contents: write` still wins. Asserted in
+# test/bats/unit/workflow_failure_surface_spec.bats over every workflow a
+# trigger can start, which is the complement of the population
+# reusable_worker_permissions_spec.bats asks the caller-token question of.
+permissions:
+  contents: read
+
+# ── Ordering: one run per ref, and cancellation only where the verdict
+# stops mattering ─────────────────────────────────────────────────────
+#
+# Without a group, every push to a PR branch starts a fresh eight-shard
+# coverage matrix beside the one still running, and both keep a runner
+# each until the older one finishes work nobody will read.
+#
+# `cancel-in-progress` is scoped to `pull_request` and not spelled `true`,
+# because the two are not the same posture. On a PR branch a superseded
+# push replaces the run's verdict, so cancelling costs nothing. On a push
+# to main or a tag the run IS the record -- it gates the release job -- and
+# a cancelled run there leaves a commit whose suite never finished, with
+# nothing later to replace it. The `if: always()` rollup makes that
+# concrete rather than theoretical: a cancelled run still executes it, so
+# whatever is cancelled arrives as a RED required check on that commit.
+#
+# The group is keyed to the workflow AND the ref so a PR and the main push
+# that merges it are never in one another's group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CI_RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
+  TEST_TOOLS_IMAGE: test-tools:ci-${{ github.run_id }}-${{ github.run_attempt }}
+  # The tag the test-tools-image builders write into the tar they upload
+  # (base#1588); a consumer loads it and re-tags it as TEST_TOOLS_IMAGE.
+  # run_id, not run_attempt: a re-run consumer reads the tar of the
+  # attempt whose builder produced it.
+  TEST_TOOLS_ARTIFACT_TAG: test-tools:artifact-${{ github.run_id }}
+  COMPOSE_PROJECT_NAME: base-ci-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  actionlint:
+    # Catch GHA workflow-validator semantic regressions (the
+    # class behind the v0.26.0-rc1 wedge, #297) before the
+    # bats / docker matrix burns CI minutes. Runs first; the
+    # other jobs gate on it. Refs #305.
+    runs-on: ubuntu-latest
+    # Every job in this file bounds itself, and the numbers here are the
+    # only place the rationale is written. GitHub's default is SIX HOURS
+    # per job and it applies PER MATRIX SHARD, so a hung buildx in one
+    # coverage shard or one `acceptance` arch burns a working day of
+    # runner time before anyone is told. The numbers are ceilings, not
+    # budgets: each sits far above the measured run so a slow day is not a
+    # red build, and far below the default so a wedge is one. Asserted as
+    # a property over the derived workflow roster in
+    # test/bats/unit/workflow_failure_surface_spec.bats, so the job added
+    # tomorrow cannot land unbounded.
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Run actionlint via Docker
+        env:
+          # The image tag lives in `env:` rather than inline in the
+          # `docker run` below so it has a LINE OF ITS OWN for the
+          # `tool-pin:` marker to attach to -- a version inside a
+          # line-continued command has nowhere to carry one. actionlint is
+          # dependabot's blind spot by construction: it parses `uses:`
+          # refs, and this is an image named inside a `run:` step.
+          # tool-pin: actionlint dockerhub rhysd/actionlint pattern=^[0-9]+\.[0-9]+\.[0-9]+$
+          ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12
+        run: |
+          set -euo pipefail
+          # `-ignore` suppresses a known false positive: `github.job_workflow_sha`
+          # is a valid GitHub Actions context property (the commit SHA of a
+          # reusable-workflow file), used by build-worker.yaml /
+          # publish-worker.yaml / release-worker.yaml to version-match a checkout
+          # to the worker's own ref. actionlint is missing this property from its
+          # github-context type and wrongly reports
+          # `property "job_workflow_sha" is not defined`. `-ignore` takes a
+          # regex matched against the error message. Still absent as of 1.7.12
+          # (measured: without `-ignore` the run reports it once per call site of
+          # that property and reports nothing else), so remove this only once
+          # actionlint ships the property in its type. No count is written here:
+          # it moves with every worker that version-matches a checkout, and a
+          # figure nothing re-derives goes stale on the next one.
+          # The image is pulled through retry.sh first: one Docker Hub 502
+          # on a layer pull failed this job with exit 125 (base#1562).
+          # `--pull never` makes a dropped pre-pull fail loud instead of
+          # falling back to the run's own unretried pull.
+          ./script/ci/retry.sh 5 5 -- docker pull "${ACTIONLINT_IMAGE}"
+          docker run --rm --pull never \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" \
+            -w /repo \
+            "${ACTIONLINT_IMAGE}" \
+            -color \
+            -ignore 'property "job_workflow_sha" is not defined'
+
+  classify:
+    # Per-PR diff classifier (pure shell, no third-party GHA action — same
+    # spirit as #273 Phase 2's build-worker.yaml classifier). Emits one
+    # select_<job> output per gated job (base#1584, below), and these
+    # outputs, which other readers keep using:
+    #   code_changed         — false if the PR changes only doc/** + README.md + LICENSE + CONTEXT.md
+    #   system_relevant      — false if the PR touches no pathspec emitted
+    #                          by script/ci/system_paths.sh. The pathspecs
+    #                          are read from that script at run time and
+    #                          are deliberately NOT restated here: they
+    #                          used to be seventeen literals in the step
+    #                          below, and a roster kept by hand names what
+    #                          somebody remembered rather than the system
+    #                          under test (#1011). The script's header
+    #                          carries the reasoning for each line.
+    # Non-PR events (push / tag / workflow_dispatch) default to 'true' on
+    # both outputs, so no diff narrows a post-merge or release build.
+    # See issue #317 for the classifier's design; #1011 for why the system
+    # pathspecs live in a script rather than in a list.
+    needs: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The trust step reads the merge queue through the API, which needs
+    # `pull-requests: read` on top of the workflow's `contents: read`
+    # (base#1587).
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code_changed: ${{ steps.diff.outputs.code_changed }}
+      system_relevant: ${{ steps.diff.outputs.system_relevant }}
+      testtools_changed: ${{ steps.diff.outputs.testtools_changed }}
+      # A skipped trust step (push, pull_request) reads as untrusted.
+      merge_group_same_repo: ${{ steps.trust.outputs.same_repo || 'false' }}
+      # select_<job>: whether the diff can affect each classify-gated job
+      # (base#1584). Each gated job's `if:` reads its own key, and the
+      # rollup passes that job's skip only when the same key is `false`.
+      # The names are script/ci/check_selection.sh --jobs, and the diff
+      # step's release_jobs.
+      select_config_gen: ${{ steps.diff.outputs.select_config_gen }}
+      select_config_gen_redpath: ${{ steps.diff.outputs.select_config_gen_redpath }}
+      select_coverage: ${{ steps.diff.outputs.select_coverage }}
+      select_coverage_gate: ${{ steps.diff.outputs.select_coverage_gate }}
+      select_acceptance: ${{ steps.diff.outputs.select_acceptance }}
+      select_system: ${{ steps.diff.outputs.select_system }}
+      select_worker_selftest: ${{ steps.diff.outputs.select_worker_selftest }}
+      select_shellcheck: ${{ steps.diff.outputs.select_shellcheck }}
+      select_hadolint: ${{ steps.diff.outputs.select_hadolint }}
+      select_bats_fragile: ${{ steps.diff.outputs.select_bats_fragile }}
+      select_mutation_roster: ${{ steps.diff.outputs.select_mutation_roster }}
+      select_test_tools_image_arm64: ${{ steps.diff.outputs.select_test_tools_image_arm64 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # A merge_group payload has no pull_request object, so only the API
+      # can say whether every pull request in the group is same-repository.
+      # The script fails closed and exits 0, printing why (base#1587).
+      - name: Ask the merge queue whether the group is same-repository
+        id: trust
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: bash ./script/ci/merge_group_trust.sh >> "${GITHUB_OUTPUT}"
+
+      - id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          BASE_REF: ${{ github.base_ref }}
+          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        # `-e` is intentionally omitted. The `test` job is the only branch-
+        # protection-required check, and the chain `test needs classify`
+        # means any non-zero exit here blocks every PR merge (Q4 fail-closed
+        # chain — see issue #317). Failing open by treating diff errors as
+        # "differences exist" (handled naturally by the `if git diff` form,
+        # which routes any non-zero exit to the else branch) costs at most
+        # one needless full-suite run on a misclassified doc-only PR — far
+        # cheaper than wedging the merge queue.
+        run: |
+          set -uo pipefail
+          # testtools_paths: the paths that can change what the tooling
+          # image CONTAINS, read from script/ci/testtools_paths.sh, which
+          # derives them from the Dockerfile's own COPY lines. Both arms
+          # below diff against this one set, so neither can answer a
+          # narrower question than the other.
+          #
+          # Fails OPEN, and the array is the thing that decides it: a
+          # derivation that refused -- an absent Dockerfile, a COPY line it
+          # will not guess at -- leaves the array EMPTY, and an empty
+          # pathspec list handed to `git diff` compares the whole diff,
+          # which would report every PR as touching the tooling image. So
+          # an empty array short-circuits to `true` instead of reaching the
+          # diff at all: "cannot tell" must not mean "the image is fine",
+          # and it must not mean "rebuild on every PR forever" in silence
+          # either, hence the warning.
+          testtools_paths=()
+          if tt_out="$(bash ./script/ci/testtools_paths.sh)"; then
+            while IFS= read -r p; do
+              [[ -n "${p}" ]] && testtools_paths+=("${p}")
+            done <<< "${tt_out}"
+          fi
+          if [[ "${#testtools_paths[@]}" -eq 0 ]]; then
+            echo "::warning::could not derive the tooling image's inputs;" \
+                 "rebuilding the test-tools image from source"
+          fi
+          # The release-only jobs (ADR-00000042): the event and the ref alone
+          # decide, and one the case does not name runs them.
+          release_jobs=(mutation_roster config_gen_redpath)
+          release_run=true
+          case "${EVENT_NAME}:${EVENT_REF:-}" in
+            pull_request:* | merge_group:* | push:refs/heads/*) release_run=false ;;
+          esac
+          for job in "${release_jobs[@]}"; do
+            echo "select_${job}=${release_run}" >> "${GITHUB_OUTPUT}"
+          done
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            # push to main / tag push / workflow_dispatch -- no diff narrows it.
+            #
+            # testtools_changed used to be the literal false here, on every
+            # non-PR event including the ONE that can answer it: a push
+            # whose commit changes an input of the tooling image is exactly
+            # the push for which the rolling tag is stale, because the
+            # republish that would refresh it is racing this very run. So
+            # the merge that added a tool ran the whole post-merge suite
+            # inside the image from before it.
+            #
+            # A push has a previous commit to diff against, so ask. On any
+            # other event, and when the diff cannot be taken at all (a root
+            # commit, an unreadable parent), the answer is `true`: a
+            # needless rebuild costs minutes, and the alternative is the
+            # incident above.
+            #
+            # So `true` is the DEFAULT and the clean diff is what lowers
+            # it, rather than the other way round. Written the other way
+            # round, every event the classifier cannot answer -- today
+            # `workflow_dispatch`, tomorrow whatever trigger is added --
+            # falls to the side that uses an image nothing checked, which
+            # is the side this whole paragraph exists to refuse.
+            testtools=true
+            if [[ "${EVENT_NAME}" == "push" \
+                  && "${#testtools_paths[@]}" -gt 0 ]]; then
+              if git diff --quiet HEAD^ HEAD -- "${testtools_paths[@]}"; then
+                testtools=false
+              fi
+            fi
+            {
+              echo "code_changed=true"
+              echo "system_relevant=true"
+              echo "testtools_changed=${testtools}"
+              # Every job a diff can affect is selected off a pull request.
+              for job in config_gen coverage coverage_gate acceptance system \
+                         worker_selftest shellcheck hadolint bats_fragile \
+                         test_tools_image_arm64; do
+                echo "select_${job}=true"
+              done
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          # Fork PRs (and some squash-merged histories) reach this step
+          # without the base ref present in the local repo: actions/checkout
+          # with `fetch-depth: 0` fetches the head branch's full history but
+          # does NOT fetch the base. Pre-fetch defensively; `|| true` lets
+          # us continue even if the fetch fails, because the diff below
+          # will then return non-zero and the `if` falls through to the
+          # fail-open path.
+          git fetch origin \
+            "${BASE_REF}:refs/remotes/origin/${BASE_REF}" \
+            --depth=200 >/dev/null 2>&1 || true
+          # In full: a tag named origin/<branch> would resolve before the
+          # remote branch of that short name (base#2110).
+          BASE="refs/remotes/origin/${BASE_REF}"
+          # select_<job>: which gated jobs this diff can affect (base#1584).
+          # The BASE side's selection_at_base.sh runs the BASE side's map,
+          # both read with `git show`, never this checkout's, so a PR that edits the
+          # map is judged by the map as it was before the edit, to which
+          # the edited file is an unknown path. Fails CLOSED: a selection
+          # that exits non-zero, leaves a job out, or writes anything but
+          # `false` for it selects that job; the only `false` written here
+          # is the selection's own.
+          # A fork's pull request, or one into a branch that is not the
+          # default one (it can be retargeted without a new run), asks as
+          # another event, which selects every job; so does a run that
+          # cannot say it is neither (base#2110).
+          sel_event="${EVENT_NAME}"
+          [[ "${IS_FORK_PR:-}" == "false" ]] || sel_event=fork_pull_request
+          [[ -n "${DEFAULT_BRANCH:-}" && "${BASE_REF}" == "${DEFAULT_BRANCH}" ]] \
+            || sel_event=other_base_pull_request
+          sel_out=""
+          sel_sh="$(mktemp)"
+          if git show "${BASE}:script/ci/selection_at_base.sh" > "${sel_sh}"; then
+            sel_out="$(bash "${sel_sh}" --base "${BASE}" \
+                         --event "${sel_event}" --diff)" || sel_out=""
+          fi
+          for job in config-gen coverage coverage-gate acceptance system \
+                     worker-selftest shellcheck hadolint bats-fragile \
+                     test-tools-image-arm64; do
+            val="$(sed -n "s/^${job}=//p" <<< "${sel_out}")"
+            [[ "${val}" == "false" ]] || val=true
+            echo "select_${job//-/_}=${val}" >> "${GITHUB_OUTPUT}"
+          done
+          # code_changed: anything outside the doc-only allow-list.
+          if git diff --quiet "${BASE}"...HEAD \
+               -- ':!doc/**' ':!README.md' ':!LICENSE' ':!CONTEXT.md'; then
+            echo "code_changed=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "code_changed=true" >> "${GITHUB_OUTPUT}"
+          fi
+          # system_relevant: the pathspecs come from
+          # script/ci/system_paths.sh, which is where the reasoning for
+          # each one lives. They used to be written here, and a list
+          # written by hand names what somebody remembered: this one
+          # carried the wrapper `setup.sh` and not `setup_tui.sh`, base's
+          # own entrypoint and not the one that ships, every wrapper `.sh`
+          # and none of the justfiles that dispatch them, and never
+          # `dockerfile/Dockerfile.smoke` -- the file the only spec that
+          # builds it names in the line that builds it. Editing any of
+          # those alone skipped the one job that exercises them.
+          #
+          # Fails OPEN twice over, because "cannot tell" must not mean
+          # "skip the job": an unreadable list and an empty one both
+          # classify the PR as system-relevant, and the `if git diff` form
+          # routes a failing diff to the same side.
+          system_paths=()
+          if paths_out="$(bash ./script/ci/system_paths.sh)"; then
+            while IFS= read -r p; do
+              [[ -n "${p}" ]] && system_paths+=("${p}")
+            done <<< "${paths_out}"
+          fi
+          if [[ "${#system_paths[@]}" -eq 0 ]]; then
+            echo "::warning::could not read the system pathspecs;" \
+                 "classifying this PR as system-relevant"
+            echo "system_relevant=true" >> "${GITHUB_OUTPUT}"
+          elif git diff --quiet "${BASE}"...HEAD -- "${system_paths[@]}"; then
+            echo "system_relevant=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "system_relevant=true" >> "${GITHUB_OUTPUT}"
+          fi
+          # testtools_changed: does THIS PR change anything the tooling image
+          # is built FROM? The image jobs rebuild from source when it does
+          # (:main is stale for the PR). Computed here, where the checkout is
+          # fetch-depth: 0, so the three-dot merge-base resolves; the image
+          # jobs use a shallow (fetch-depth: 1) checkout where that diff
+          # misfires and reports every file as changed -> a spurious rebuild
+          # on every PR.
+          #
+          # The pathspecs are the derived set above, not the Dockerfile's path
+          # alone. The Dockerfile is not the image's only input: a stage that
+          # COPYs a file out of the build context bakes that file's CONTENT
+          # in, so a PR editing only that file took the pull path and ran its
+          # whole suite inside an image built before the edit.
+          if [[ "${#testtools_paths[@]}" -eq 0 ]]; then
+            echo "testtools_changed=true" >> "${GITHUB_OUTPUT}"
+          elif git diff --quiet "${BASE}"...HEAD \
+                 -- "${testtools_paths[@]}"; then
+            echo "testtools_changed=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "testtools_changed=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+  test-tools-image-amd64:
+    # The one writer of the amd64 test-tools layer cache (base#1588). Every
+    # consumer job used to carry its own `cache-to`, on every event, so a
+    # pull_request run wrote the shared scope from each job that built. Now the
+    # cache is read everywhere and written only here, and only on a push
+    # to main: a PR reads what main wrote and never overwrites it.
+    needs: [actionlint, classify]
+    outputs:
+      produced: ${{ steps.mark.outputs.produced == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+        # The same obtain / build shape as the hadolint job, which carries
+        # the reasoning for each step (base#1412).
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/amd64 --local-build delegate
+
+      - name: Set up Docker Buildx (cache reader)
+        # The same gate as the build after it, its only consumer (base#1116).
+        if: steps.obtain.outputs.build_local == 'true' && github.event_name != 'push' || steps.obtain.outputs.build_local == 'true' && github.ref != 'refs/heads/main'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the test-tools image (reads the GHA cache)
+        # Every run but a push to main (base#1588): the one build this
+        # arch gets in the run, reading what main wrote and writing nothing.
+        if: steps.obtain.outputs.build_local == 'true' && github.event_name != 'push' || steps.obtain.outputs.build_local == 'true' && github.ref != 'refs/heads/main'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_ARTIFACT_TAG }}
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          outputs: type=docker,dest=${{ runner.temp }}/test-tools.tar
+          cache-from: type=gha,scope=test-tools
+
+      - name: Set up Docker Buildx (cache writer)
+        # The same gate as the build after it, its only consumer (base#1116).
+        if: steps.obtain.outputs.build_local == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the test-tools image (writes the GHA cache)
+        id: testtools_build
+        # A push to main only (base#1588). The literal is pinned by
+        # test/bats/unit/self_test_yaml_spec.bats.
+        if: steps.obtain.outputs.build_local == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_ARTIFACT_TAG }}
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          outputs: type=docker,dest=${{ runner.temp }}/test-tools.tar
+          cache-from: type=gha,scope=test-tools
+          cache-to: type=gha,scope=test-tools,mode=max,ignore-error=true
+
+      - name: Warn when the test-tools cache export failed
+        # ignore-error=true keeps a failed cache export from failing the
+        # build, so this step reads the build's own record and warns when
+        # an export did not finish (base#1602).
+        if: ${{ steps.testtools_build.outcome == 'success' }}
+        env:
+          BUILD_METADATA: ${{ steps.testtools_build.outputs.metadata }}
+          CACHE_EXPORT_LABEL: test-tools
+        run: bash ./script/ci/build_worker/cache_export_warn.sh
+
+      - name: Upload the test-tools image for this run's consumers
+        # The one build of this arch in the run (base#1588): each
+        # consumer downloads this tar by name and loads it.
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-tools-amd64
+          path: ${{ runner.temp }}/test-tools.tar
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Mark the artifact produced
+        id: mark
+        if: steps.obtain.outputs.build_local == 'true'
+        run: echo "produced=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  test-tools-image-arm64:
+    # The arm64 twin of test-tools-image-amd64 (base#1588), on a native arm
+    # runner as acceptance's arm64 leg is. Its cache has a scope of its own
+    # so the two arches never overwrite each other's layers. Only acceptance
+    # consumes it, so a docs-only pull request skips it (base#2110); the
+    # amd64 builder stays ungated because doc-counts and lint-static run in
+    # its image.
+    needs: [actionlint, classify]
+    if: needs.classify.outputs.select_test_tools_image_arm64 == 'true'
+    outputs:
+      produced: ${{ steps.mark.outputs.produced == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/arm64 --local-build delegate
+
+      - name: Set up Docker Buildx (cache reader)
+        # The same gate as the build after it, its only consumer (base#1116).
+        if: steps.obtain.outputs.build_local == 'true' && github.event_name != 'push' || steps.obtain.outputs.build_local == 'true' && github.ref != 'refs/heads/main'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the test-tools image (reads the GHA cache)
+        # Every run but a push to main (base#1588): the one build this
+        # arch gets in the run, reading what main wrote and writing nothing.
+        if: steps.obtain.outputs.build_local == 'true' && github.event_name != 'push' || steps.obtain.outputs.build_local == 'true' && github.ref != 'refs/heads/main'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_ARTIFACT_TAG }}
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          outputs: type=docker,dest=${{ runner.temp }}/test-tools.tar
+          cache-from: type=gha,scope=test-tools-arm64
+
+      - name: Set up Docker Buildx (cache writer)
+        # The same gate as the build after it, its only consumer (base#1116).
+        if: steps.obtain.outputs.build_local == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the test-tools image (writes the GHA cache)
+        id: testtools_build
+        # A push to main only (base#1588). The literal is pinned by
+        # test/bats/unit/self_test_yaml_spec.bats.
+        if: steps.obtain.outputs.build_local == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_ARTIFACT_TAG }}
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          outputs: type=docker,dest=${{ runner.temp }}/test-tools.tar
+          cache-from: type=gha,scope=test-tools-arm64
+          cache-to: type=gha,scope=test-tools-arm64,mode=max,ignore-error=true
+
+      - name: Warn when the test-tools-arm64 cache export failed
+        # ignore-error=true keeps a failed cache export from failing the
+        # build, so this step reads the build's own record and warns when
+        # an export did not finish (base#1602).
+        if: ${{ steps.testtools_build.outcome == 'success' }}
+        env:
+          BUILD_METADATA: ${{ steps.testtools_build.outputs.metadata }}
+          CACHE_EXPORT_LABEL: test-tools-arm64
+        run: bash ./script/ci/build_worker/cache_export_warn.sh
+
+      - name: Upload the test-tools image for this run's consumers
+        # The one build of this arch in the run (base#1588): each
+        # consumer downloads this tar by name and loads it.
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-tools-arm64
+          path: ${{ runner.temp }}/test-tools.tar
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Mark the artifact produced
+        id: mark
+        if: steps.obtain.outputs.build_local == 'true'
+        run: echo "produced=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  shellcheck:
+    # Dedicated ShellCheck job (#376). The point of the split is that a
+    # ShellCheck regression surfaces without waiting for the bats suite;
+    # the `test` job passes --bats-only so the phase doesn't run twice,
+    # and local `just test` keeps the full pipeline.
+    #
+    # IT RUNS INSIDE THE TEST-TOOLS IMAGE (base#1412), as the local lint
+    # phase does. It used to run `--shellcheck-only` on the ubuntu runner:
+    # first with the runner's pre-installed binary (base#1080), then with
+    # the pinned release tarball installed on the runner. That made the
+    # binary agree, but the job still ran on a different host than the
+    # local gate -- a different bash, coreutils and environment -- so the
+    # same commit could still be judged by two sets of tools. The image
+    # brings the pinned SHELLCHECK_VERSION with it, which is the version
+    # the local gate runs.
+    needs: [actionlint, classify, test-tools-image-amd64]
+    if: needs.classify.outputs.select_shellcheck == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download this run's test-tools image
+        # Built once per arch by its test-tools-image builder (base#1588).
+        if: needs.test-tools-image-amd64.outputs.produced == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: test-tools-amd64
+          path: ${{ runner.temp }}/tt
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+          TT_ARTIFACT: ${{ needs.test-tools-image-amd64.outputs.produced == 'true' && format('{0}/tt/test-tools.tar', runner.temp) || '' }}
+        # The same obtain / build / reclaim shape as the hadolint job, which
+        # carries the reasoning for each step (base#1412).
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/amd64 --local-build delegate ${TT_ARTIFACT:+--artifact "${TT_ARTIFACT}"}
+
+      - name: Set up Docker Buildx
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the run-scoped test-tools image (with GHA cache)
+        id: testtools_build
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_IMAGE }}
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          load: true
+          cache-from: type=gha,scope=test-tools
+
+      - name: Run ShellCheck inside the test-tools image
+        run: ./script/test/test.sh --lint --shellcheck
+
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  doc-counts:
+    # Dedicated doc/test count drift gate (#864). doc/test/*.md figures and
+    # catalogue rows are GENERATED from the specs; this fails the PR when a
+    # branch adds or removes a @test without running `just test sync-docs`.
+    #
+    # Why a job of its own rather than a step in an existing one: the gate
+    # lives in the `just test` lint phase, but NO CI job runs that phase --
+    # the two lint jobs narrow to one tool (--lint --shellcheck,
+    # --lint --hadolint) and every bats job sets BATS_ONLY=1, which skips
+    # it. So the local gate and the CI gate needed an explicit join, and
+    # this is it, calling the same driver the lint phase calls.
+    #
+    # Ungated on purpose (no `if: code_changed`): the catalogue can also be
+    # broken by editing doc/test/*.md by hand, which is not a code change.
+    #
+    # Inside the test-tools image, like every lint job (base#1412): the
+    # driver is pure bash + diff, but "pure bash" on the ubuntu runner is
+    # the runner's bash, coreutils and diff, and the local gate runs it on
+    # the image's. One host for both gates is what makes a green local
+    # gate predict this job.
+    needs: [actionlint, classify, test-tools-image-amd64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download this run's test-tools image
+        # Built once per arch by its test-tools-image builder (base#1588).
+        if: needs.test-tools-image-amd64.outputs.produced == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: test-tools-amd64
+          path: ${{ runner.temp }}/tt
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+          TT_ARTIFACT: ${{ needs.test-tools-image-amd64.outputs.produced == 'true' && format('{0}/tt/test-tools.tar', runner.temp) || '' }}
+        # The same obtain / build / reclaim shape as the hadolint job, which
+        # carries the reasoning for each step (base#1412).
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/amd64 --local-build delegate ${TT_ARTIFACT:+--artifact "${TT_ARTIFACT}"}
+
+      - name: Set up Docker Buildx
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the run-scoped test-tools image (with GHA cache)
+        id: testtools_build
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_IMAGE }}
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          load: true
+          cache-from: type=gha,scope=test-tools
+
+      - name: Run the doc/test count drift gate inside the test-tools image
+        run: ./script/test/test.sh --lint --doc-counts
+
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  lint-static:
+    # The rest of the `just test` lint phase (#866). doc-counts (#864) gave
+    # ONE lint of that phase a CI job; these are the others, which had
+    # none either and so gated nothing on a PR:
+    #
+    #   issueref          no transient #NNN in code comments (ADR-00000013)
+    #   adr-numbering     doc/adr/ duplicate-free + well-formed
+    #   adr-structure     every ADR carries its `> Serves:` back-pointer,
+    #                     Context / Decision / Consequences / Alternatives
+    #                     and one of the three Status values; a scan that
+    #                     examined zero ADRs refuses rather than passes
+    #   stale-setup-conf  no legacy config/docker/setup.conf under dist/
+    #   readme-sync       localized READMEs still match README.md
+    #   home-literal      no concrete username in a home path under dist/ or
+    #                     dockerfile/ (ADR-00000024) -- joined the matrix on
+    #                     the day it was written, the point of the guard
+    #                     below
+    #   arch-literal      no bare architecture literal in a shipped
+    #                     Dockerfile under dist/ or dockerfile/ -- buildx
+    #                     builds one file per --platform, so a literal
+    #                     ships the wrong artifact inside every other
+    #                     platform's image variant and only fails at run
+    #                     time. Express it via ARG TARGETARCH; the mapping
+    #                     onto an upstream asset spelling opts out with a
+    #                     stated reason
+    #   moving-tag        nothing in base's workflows, Dockerfiles, compose
+    #                     file or scripts resolves the test-tools image by
+    #                     :latest, :main, no tag or an unpinnable tag,
+    #                     outside the per-line allow-list in
+    #                     script/test/drivers/moving_tag.sh (base#1647)
+    #   bash-source-guard no undefaulted BASH_SOURCE self-location read
+    #                     under dist/ or script/ -- likewise joined here on
+    #                     the day it was written
+    #   early-close-reader no `| head` / `| grep -q` under dist/ or script/
+    #                     -- a reader that stops reading turns a SUCCESSFUL
+    #                     match into the pipeline's failure under pipefail,
+    #                     and the answer is inverted rather than lost
+    #   errexit-bang      no `! <cmd>` in a bats body that is not the
+    #                     body's last statement -- bash exempts a `!`
+    #                     pipeline from errexit, so anywhere else the
+    #                     command runs, the negation is computed and the
+    #                     answer is discarded: the case name claims a
+    #                     property the body never checks
+    #   derived-figures   the baseline stage set and the setup.conf section
+    #                     list, as documents repeat them, still match the
+    #                     code that defines them
+    #   i18n-orphan       no identifier-shaped token in a translation's code
+    #                     spans that README.md never names -- the inverse of
+    #                     readme-sync, which can only compare an English
+    #                     section against its translation and so cannot see
+    #                     a mechanism documented ONLY in a translation
+    #   self-hosted-guard every workflow job that can land on a self-hosted
+    #                     runner carries the same-repository condition. The
+    #                     org registers an org-level self-hosted runner that
+    #                     public repos may use, so an unguarded eligible job
+    #                     is fork-PR code executing on that machine
+    #   generated-workflow-actions
+    #                     a `uses:` ref a shell script writes into a
+    #                     generated downstream workflow names the same ref
+    #                     .github/workflows/ uses -- dependabot reads
+    #                     workflow FILES, so a ref inside a heredoc is
+    #                     outside it, and action-ref-agreement compares
+    #                     call sites within .github/workflows/ only, so
+    #                     without this the ref is watched by nothing
+    #   pin-coverage      every third-party version this repo names in a
+    #                     Dockerfile or a workflow -- the versions
+    #                     dependabot cannot see -- carries a `tool-pin:`
+    #                     marker saying where its upstream lives, so the
+    #                     release watch's table is derived from the
+    #                     declaration sites rather than from a roster that
+    #                     falls behind them
+    #   changelog-entry   every [Unreleased] `### <category>` heading is one
+    #                     of the seven in
+    #                     script/release/changelog_categories.sh (BREAKING
+    #                     plus the Keep a Changelog six), and
+    #                     doc/changelog/CONVENTIONS.md prints that same
+    #                     roster -- twenty heading variants is what an
+    #                     unlocked axis produced, and a roster written in
+    #                     two places drifts one place at a time. Also: no
+    #                     [Unreleased] changelog entry has grown into a
+    #                     pasted PR body -- measured over the whole entry
+    #                     with whitespace collapsed, so rewrapping it or
+    #                     splitting it into sub-bullets buys no budget --
+    #                     and no entry repeats another's lead bullet and no
+    #                     category heading opens twice in one release
+    #                     block, the pair a serial append-vs-append merge
+    #                     lands with nothing to review; released sections
+    #                     are never checked
+    #   changelog-layout  the changelog is one file per 0.Y series behind a
+    #                     GENERATED index: a vX.Y.Z section lives in
+    #                     vX.Y.md, its compare-link definition lives in the
+    #                     same file (markdown link definitions are
+    #                     file-scoped, so a definition left behind in the
+    #                     index resolves to nothing), exactly one series
+    #                     file carries `## [Unreleased]`, and the index
+    #                     block is re-derived from the series files and
+    #                     diffed. A missing index row reads exactly like a
+    #                     series that does not exist, which is why the row
+    #                     is derived and not written
+    #   catalog-description
+    #                     every `@test` in the spec trees carries a
+    #                     `# why:` block on the lines above it, every
+    #                     block is attached to a test, and the count of
+    #                     tests that still have none stays under the
+    #                     transition ceiling the driver declares. The
+    #                     catalogue under doc/test/ is rendered from those
+    #                     blocks, so this is the rule at its source rather
+    #                     than over the rendered table
+    #   just-provenance   every site that OBTAINS the `just` runner names
+    #                     the one pinned version -- the image's fetch, the
+    #                     install-just.sh download, the just.systems installer's
+    #                     --tag -- or carries a justified advisory marker
+    #                     saying it cannot be pinned. `just` is the only
+    #                     control surface, so a version spread across the
+    #                     paths is a spread across the whole interface
+    #   action-ref-agreement
+    #                     every call site of one action's REPOSITORY across
+    #                     this directory names the same ref. actionlint
+    #                     reads each `uses:` in isolation, so a partial bump
+    #                     is invisible to it, and dependabot never
+    #                     re-raises a version pair whose PR was closed --
+    #                     which is how docker/build-push-action ran at v6
+    #                     here and v7 everywhere else for months, green
+    #   spec-repo-root    no spec under the coverage pools points a
+    #                     `*REPO_ROOT` at the live checkout. A spec that
+    #                     does runs the LINT inside the coverage suite,
+    #                     under kcov, on the matrix's critical path --
+    #                     base#1075 measured one at 331s of a 501s shard,
+    #                     making the same assertion the driver's own
+    #                     lint-static group makes in 77s. The coverage
+    #                     suite tests a driver against fixtures; the tree
+    #                     is this phase's to assert
+    #   test-name-backtick
+    #                     no `@test` name in any *.bats file carries an
+    #                     unescaped backtick. bats eval's a test name when
+    #                     it REGISTERS the test ("use eval to resolve
+    #                     variable references in test names"), so a live
+    #                     backtick there is command substitution it runs
+    #                     once per registration -- with no test selected,
+    #                     in every run and in every coverage shard -- and
+    #                     the name it then reports is the substitution's
+    #                     OUTPUT, which puts the TAP output and doc/test/
+    #                     out of agreement. Changing the SHELL quoting is
+    #                     not the fix: bats supplies its own, so a
+    #                     single-quoted name is expanded too. Write the code
+    #                     span in single quotes INSIDE the name, as 178
+    #                     names here already do, which keeps it the same
+    #                     bytes in the source, the TAP output and the
+    #                     catalogue row -- an escaped backtick is inert too
+    #                     and goes unreported, but `--filter` matches the
+    #                     SOURCE, so its backslashes stop the catalogue row
+    #                     being pasteable into one
+    #   toml-fixture      every fixture body a spec writes to a `*.toml`
+    #                     path parses as TOML. A body the bridge refuses
+    #                     leaves an EMPTY config handle, so the test
+    #                     asserting a schema default goes green without its
+    #                     fixture ever being read -- 152 such bodies were
+    #                     measured across 17 spec files and nothing in the
+    #                     tree could tell the difference. Whole-tree, so it
+    #                     belongs to this phase rather than to a spec
+    #   canonical-ignore-sync
+    #                     base's own root .dockerignore carries a line for
+    #                     every entry _canonical_dockerignore_entries
+    #                     emits. The block is HEADED as a copy of that
+    #                     function and had drifted by eight entries, so
+    #                     both sides are derived and compared -- the next
+    #                     entry added to the function fails until the file
+    #                     agrees. One-directional (extras allowed), which
+    #                     is what _sync_dockerignore does for a consumer
+    #   tracked-crlf      no tracked file is stored with CRLF line endings
+    #                     in the git index unless .gitattributes marks its
+    #                     path `-text`. The root .gitattributes rule
+    #                     `* text=auto eol=lf` fixes the checkout side;
+    #                     this reads the index side, which is the same
+    #                     bytes on a Windows clone and on this runner, and
+    #                     which `text=auto` leaves alone for a file
+    #                     already committed with a CR
+    #
+    # GROUPED, not one job per driver, and not one job for the phase
+    # (base#1071). One job per driver read best in the checks list -- the
+    # entry named the failing lint -- and cost the most of any shape: 20
+    # jobs, each paying a fixed runner startup before it does anything,
+    # spent MORE time being born than the drivers spent working, and asked
+    # for up to 20 of the free plan's ~20 org-wide concurrent slots in the
+    # same second the coverage shards -- the run's critical path -- asked
+    # for theirs. Shards started late because lint jobs were being created.
+    #
+    # WHY FOUR AND NOT ONE, AND NOT TWENTY. Two figures bound the choice:
+    #
+    #   the FLOOR   no partition finishes faster than its LONGEST SINGLE
+    #               driver. Whichever group that driver lands in cannot
+    #               finish before it does, however many groups there are.
+    #   the SHARE   G groups divide the phase's total work G ways -- what
+    #               the slowest group would cost if the split were even.
+    #
+    # While the share is above the floor, the split is what costs; below
+    # it, the driver is. Measured once on run 33965580692 the phase's
+    # total was a little over three times its longest driver, so G=3 still
+    # had the share on top and G=4 put the floor on top. Four is the
+    # smallest count at which splitting further stops being the thing that
+    # pays, and each further group costs one more of the concurrent slots
+    # this change exists to give back.
+    #
+    # THE SHARE IS NOT WHAT THIS PARTITION ACTUALLY DELIVERS, and the rule
+    # above would be dishonest without saying so. Round-robin is blind to
+    # cost (see `_lint_group_members`), so the slowest group is the
+    # longest driver PLUS whatever else the deal put beside it -- always
+    # above the floor, and not even monotonic in G: raising the count
+    # re-deals every driver, and two expensive ones that fell in different
+    # groups at one count can collide at the next. So the floor is a bound
+    # the shape approaches, never a wall clock it reaches, and "one more
+    # group" is not a lever that reliably shortens anything. G is chosen
+    # where the share stops binding and is then left alone.
+    #
+    # The ratio is a measurement of one run and nothing re-derives it
+    # (ADR-00000028), which is why the count is written as the RULE --
+    # smallest G whose share falls under the floor -- and not as a tuned
+    # constant. Re-measure before moving the number
+    # (`./script/test/test.sh --<tool>-only` times one driver,
+    # `--lint --group N/T` times a whole group as CI runs it); a phase whose
+    # longest driver got faster wants fewer groups, not more.
+    #
+    # ONE JOB WAS REJECTED for the same arithmetic, not for the checks
+    # list: the whole phase in one job runs for its total, which is
+    # survivable against today's coverage shard and becomes the run's
+    # critical path the moment the shards get faster. Making the run
+    # slower later is not an improvement now.
+    #
+    # WHAT THE GROUPING COSTS. A check-list entry names a group, not a
+    # lint, so a reader who scanned the list to see WHICH lint failed now
+    # reads the job's output instead. base#1059 is what makes that
+    # acceptable: the phase enumerates every failing driver rather than
+    # stopping at the first, and reports them together in phase order, so
+    # one group names all of its own failures in one round trip.
+    # fail-fast: false keeps that true across groups as well as within one.
+    #
+    # THE MEMBERSHIP IS NOT WRITTEN HERE. `--lint --group N/T` computes it
+    # from test.sh's _LINT_TOOLS table, so a lint added to the phase lands
+    # in a group with this file untouched. A list of which driver goes in
+    # which group would be a roster: correct the day it is written and
+    # wrong the day the next driver is added, with a lint silently gating
+    # nothing and every check still green. The group runs inside the
+    # test-tools image, as the local lint phase does (base#1412): these
+    # drivers are pure bash over the checkout, but on the ubuntu runner
+    # that is the runner's bash and coreutils, not the image's, and the
+    # two gates could then disagree about one commit. hadolint, shellcheck
+    # and doc-counts keep jobs of their own, whose results ci-rollup reads
+    # by name.
+    #
+    # Ungated on purpose (no `if: code_changed`), like doc-counts: the
+    # ADR-numbering and ADR-structure lints read doc/adr/ and the README sync lint
+    # reads README.md + doc/readme/**, both of which classify scores as a
+    # doc-only change, so a code_changed gate would skip them on exactly
+    # the PR they exist to catch. A matrix shares one job-level `if:`, so
+    # the choice is all-or-nothing anyway.
+    #
+    # Adding a lint to the phase without a CI join still fails the
+    # completeness guard in test/bats/unit/self_test_yaml_spec.bats, which
+    # reads test.sh's _LINT_TOOLS table and asks, of every entry, whether a
+    # dedicated job runs it or exactly one group holds it.
+    needs: [actionlint, classify, test-tools-image-amd64]
+    runs-on: ubuntu-latest
+    # 30: the lint group alone. The required-kill roster that pushed this
+    # to 150 runs in the mutation-roster job below (base#1571).
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ['1/4', '2/4', '3/4', '4/4']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download this run's test-tools image
+        # Built once per arch by its test-tools-image builder (base#1588).
+        if: needs.test-tools-image-amd64.outputs.produced == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: test-tools-amd64
+          path: ${{ runner.temp }}/tt
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+          TT_ARTIFACT: ${{ needs.test-tools-image-amd64.outputs.produced == 'true' && format('{0}/tt/test-tools.tar', runner.temp) || '' }}
+        # The same obtain / build / reclaim shape as the hadolint job, which
+        # carries the reasoning for each step (base#1412).
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/amd64 --local-build delegate ${TT_ARTIFACT:+--artifact "${TT_ARTIFACT}"}
+
+      - name: Set up Docker Buildx
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the run-scoped test-tools image (with GHA cache)
+        id: testtools_build
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_IMAGE }}
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          load: true
+          cache-from: type=gha,scope=test-tools
+
+      # The step name lists the lints its group runs, so the checks page
+      # says which lints a leg ran rather than only its group number
+      # (base#1571).
+      - name: List the lints of group ${{ matrix.group }}
+        id: members
+        env:
+          LINT_GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          echo "list=$(./script/test/test.sh --lint-group-members "${LINT_GROUP}" | paste -sd' ')" >> "${GITHUB_OUTPUT}"
+
+      - name: Run lint group ${{ matrix.group }} (${{ steps.members.outputs.list }})
+        env:
+          LINT_GROUP: ${{ matrix.group }}
+        run: ./script/test/test.sh --lint --group "${LINT_GROUP}"
+
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  single-issue-pr:
+    # A PR closes one issue (base#1629). No job-level `if:` and no
+    # classify key on purpose: a doc-only PR is where a bundled PR slips
+    # through, and a skip would need a select_ key the rollup excuses.
+    # The job always runs; on merge_group, push and dispatch there is no PR
+    # to read, so it exits 0 (a queued PR was already checked). It reads
+    # the PR live through the API, so "Re-run failed jobs" after a body
+    # edit gives the right verdict. Enforcement goes through ci-rollup,
+    # the only required context.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check the PR closes one issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            echo "single-issue-pr: no pull request in a ${EVENT_NAME} run, nothing to check"
+            exit 0
+          fi
+          owner="${REPO%%/*}"
+          name="${REPO#*/}"
+          # $owner/$name/$number are GraphQL variables, not shell
+          # shellcheck disable=SC2016
+          # tool-pin: ignore -- a GraphQL query, not a third-party version
+          query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}}}}'
+          PR_CLOSING_REFS="$(gh api graphql \
+            -F owner="${owner}" -F name="${name}" -F number="${PR_NUMBER}" \
+            -f query="${query}" \
+            --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[] | "\(.repository.nameWithOwner)#\(.number)"')"
+          PR_COMMITS="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" \
+            --jq '.[].commit.message')"
+          PR_BODY="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.body // ""')"
+          export PR_CLOSING_REFS PR_COMMITS PR_BODY
+          bash script/ci/single_issue_pr.sh
+
+  mutation-roster:
+    # The required-kill mutation roster: `just test mutation-required`. It ran
+    # inside the lint-static legs until base#1571, where it took most of
+    # each leg's time and the checks page named it as a lint group; it is
+    # a job of its own so its name says what it runs. Every leg runs it,
+    # ungated, through `just`, on the shard named by its matrix entry: the
+    # legs together probe every row, and a full roster per leg did
+    # not finish inside one job's timeout. Twenty, because seconds.txt
+    # holds the row times PR #1589's run 42755258486 measured on eight
+    # legs (13195.8 worker-seconds, the heaviest row 98.2 s), and twenty
+    # is the fewest legs whose worst list-scheduling bound over 4 worker
+    # slots, 239.0 s, is at most 240 s; nineteen gives 248.3 s
+    # (base#1582). Those eight legs took 5 min 32 s to 8 min 22 s each.
+    # Twenty-one since base#1470 added s1j.tsv's 31 rows (their seconds
+    # measured on local 4-slot roster runs): over twenty legs the worst
+    # bound became 246.5 s; over twenty-one it is 237.5 s.
+    # Whether every leg still fits is decided by the mutation_roster_spec
+    # case "every mutation-roster leg's list-scheduling bound over its
+    # worker slots fits 240 s", a bound over seconds.txt, not a timed job.
+    #
+    # Release-only (ADR-00000042): a tag push and workflow_dispatch run it,
+    # and the tag's `release` job needs it.
+    needs: [actionlint, classify, test-tools-image-amd64]
+    if: needs.classify.outputs.select_mutation_roster == 'true'
+    runs-on: ubuntu-latest
+    # 150, carried over from lint-static, whose roster step it was: on PR
+    # #1538's run 41736192401 shards 1/4, 2/4 and 4/4 were cancelled at 90
+    # minutes with their roster step still running after 87 minutes, while
+    # shard 3/4 finished in 84 minutes.
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/21', '2/21', '3/21', '4/21', '5/21', '6/21', '7/21',
+                '8/21', '9/21', '10/21', '11/21', '12/21', '13/21', '14/21',
+                '15/21', '16/21', '17/21', '18/21', '19/21', '20/21',
+                '21/21']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download this run's test-tools image
+        # Built once per arch by its test-tools-image builder (base#1588).
+        if: needs.test-tools-image-amd64.outputs.produced == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: test-tools-amd64
+          path: ${{ runner.temp }}/tt
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+          TT_ARTIFACT: ${{ needs.test-tools-image-amd64.outputs.produced == 'true' && format('{0}/tt/test-tools.tar', runner.temp) || '' }}
+        # The same obtain / build / reclaim shape as the hadolint job, which
+        # carries the reasoning for each step (base#1412).
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/amd64 --local-build delegate ${TT_ARTIFACT:+--artifact "${TT_ARTIFACT}"}
+
+      - name: Set up Docker Buildx
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the run-scoped test-tools image (with GHA cache)
+        id: testtools_build
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_IMAGE }}
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          load: true
+          cache-from: type=gha,scope=test-tools
+
+      # The just-pin steps are copied from the acceptance job, which
+      # carries their rationale.
+      - name: Resolve the pinned just version
+        id: just-pin
+        run: |
+          set -euo pipefail
+          version="$(./dist/script/base/just-version.sh)"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install just (container-ops entry point)
+        env:
+          JUST_VERSION: ${{ steps.just-pin.outputs.version }}
+        run: ./script/ci/install-just.sh "${JUST_VERSION}"
+
+      - name: Check the just on PATH is the pin
+        run: |
+          set -euo pipefail
+          observed="$(just --version)"
+          ./script/ci/test-tools-pins.sh check JUST_VERSION "${observed}"
+          echo "just: ${observed}, which is the pin"
+
+      - name: Run the required-kill mutation roster (shard ${{ matrix.shard }})
+        env:
+          ROSTER_SHARD: ${{ matrix.shard }}
+        run: just test mutation-required --shard "${ROSTER_SHARD}"
+
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  hadolint:
+    # Dedicated Hadolint job (#376). Lints the two template-owned
+    # Dockerfiles (dist/dockerfile/Dockerfile +
+    # dockerfile/Dockerfile.test-tools) with dist/.hadolint.yaml.
+    # #650 / ADR-00000011: this job now runs the SAME driver
+    # (script/test/drivers/hadolint.sh, via `test.sh --hadolint-only`)
+    # that `just test` runs locally, instead of the hadolint-action. The
+    # driver is the single source of truth for the Dockerfile list +
+    # config, so local `just test` and this CI job can never drift. The
+    # driver needs the `hadolint` binary, which the test-tools image bakes
+    # in, so this job obtains that image (mirroring the bats jobs' #317 P2
+    # 3-layer fallback) and runs the driver inside it via the ci service.
+    needs: [actionlint, classify, test-tools-image-amd64]
+    if: needs.classify.outputs.select_hadolint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download this run's test-tools image
+        # Built once per arch by its test-tools-image builder (base#1588).
+        if: needs.test-tools-image-amd64.outputs.produced == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: test-tools-amd64
+          path: ${{ runner.temp }}/tt
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+          TT_ARTIFACT: ${{ needs.test-tools-image-amd64.outputs.produced == 'true' && format('{0}/tt/test-tools.tar', runner.temp) || '' }}
+        # The whole decision -- rebuild because this PR changed an input of
+        # the image, use the rolling tag because it corresponds to this
+        # checkout, or rebuild because it does not or could not be pulled
+        # -- lives in script/ci/obtain_test_tools.sh, one copy for every
+        # consumer. It used to be this block, pasted into each of them,
+        # and five of the six probed the pulled image while the sixth did
+        # not: a paste is something a person has to remember to do, and no
+        # single copy looked wrong.
+        #
+        # `delegate` because the Build step below carries the GHA layer
+        # cache and gates on this step's `build_local` output -- as does
+        # the builder setup that step needs, which is why both sit after
+        # this one.
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/amd64 --local-build delegate ${TT_ARTIFACT:+--artifact "${TT_ARTIFACT}"}
+
+      - name: Set up Docker Buildx
+        # Gated on the same output as the Build step below, because that
+        # step is the only thing in this job that wants a builder: it is
+        # the one reading `cache-from: type=gha`, which needs the
+        # docker-container driver this action creates. On the hot path both
+        # are skipped, so the job stops pulling moby/buildkit and starting
+        # a container only for the post step to remove it. AFTER `obtain`
+        # and not before it, because the condition reads that step's
+        # output: placed earlier it reads an empty string, is skipped on
+        # every run, and leaves the Build step with no builder behind it.
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the run-scoped test-tools image (with GHA cache)
+        id: testtools_build
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_IMAGE }}
+          # Ownership stamp: cleanup has to ask "whose is this?" about an
+          # image compose does not track, and a tag alone answers only
+          # "what is it called". The GHA cache scope is deliberately NOT
+          # run-scoped -- buildx reuse is keyed by cache-from / cache-to,
+          # not by the image tag, so a per-run tag costs no cache.
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          load: true
+          cache-from: type=gha,scope=test-tools
+
+      - name: Run Hadolint via the driver (single source of truth)
+        run: ./script/test/test.sh --lint --hadolint
+
+      # ── Reclaim ──────────────────────────────────────────────────
+      # A unique name per run means the leftovers no longer die with the
+      # VM: a long-lived self-hosted host keeps them. Two layers cover
+      # each other -- this step removes exactly what THIS run created
+      # (`--run`), and sweeps CI-owned leftovers no teardown ever reached
+      # (`--stale`), which is the killed-runner case this step cannot
+      # cover for itself.
+      #
+      # `if: always()` because a job that FAILED halfway is the job most
+      # likely to have left something behind -- and `continue-on-error`
+      # with it, because in that position `always()` ADDS a failure mode
+      # rather than swallowing one: the sweep also runs after a build that
+      # passed, and its non-zero exit would be the job's. Litter is worth a
+      # warning; it is not worth a red build whose log names a docker prune
+      # rather than the code under test. Every sweep in the tree carries
+      # both, asserted as a property in
+      # test/bats/unit/workflow_failure_surface_spec.bats.
+      #
+      # Both layers are ownership-scoped. A blanket `docker system prune
+      # -a` here would destroy a concurrent job's in-flight build cache
+      # and images -- the naive fix for the leftover problem breaking the
+      # very thing the unique naming protects.
+      #
+      # 12h, not prune.sh's local defaults (networks 10m, images 24h):
+      # an artifact belonging to a LIVE run can be as old as the longest
+      # a job may run, and GitHub's per-job ceiling is 6h. The window has
+      # to sit ABOVE that ceiling or the sweep deletes work in flight;
+      # 12h is 2x it, and still collects the same day's garbage rather
+      # than letting it sit for a full day. 10m applied to a run-scoped
+      # image would delete a sibling job's tooling 11 minutes in.
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  bats-fragile:
+    # The kcov-fragile TESTS, run in PLAIN mode (no COVERAGE), as a SINGLE
+    # job (#677). After #686 unified the coverage job onto the same alpine
+    # test-tools image, the old 4-shard `bats-unit` matrix and the 4-shard
+    # `coverage` matrix ran the WHOLE unit suite twice per PR (8 parallel
+    # jobs), differing only by COVERAGE=1. The coverage matrix is now the
+    # PRIMARY gate (kcov over every test that is not kcov-fragile); the only
+    # delta it cannot cover is the tests it SKIPS under COVERAGE=1 because
+    # kcov's ptrace wrapper perturbs them.
+    #
+    # Each such test carries `# bats test_tags=kcov-fragile`, and
+    # test.sh --bats-fragile runs `bats --filter-tags kcov-fragile` over
+    # every coverage pool (`_COVERAGE_FULL_SUITE_POOLS`), so the selection
+    # is by TEST, not by file: an untagged test beside a tagged one runs
+    # under kcov only (base#1573). Every coverage slice also audits its
+    # skips against the tag by test name (_coverage_skip_audit), so a skip
+    # without the tag fails the coverage job instead of going unrun. Same
+    # Obtain (probe-and-rebuild) pattern as the other jobs; ci-rollup folds
+    # the result into needs.bats-fragile.result.
+    needs: [actionlint, classify, test-tools-image-amd64]
+    if: needs.classify.outputs.select_bats_fragile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download this run's test-tools image
+        # Built once per arch by its test-tools-image builder (base#1588).
+        if: needs.test-tools-image-amd64.outputs.produced == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: test-tools-amd64
+          path: ${{ runner.temp }}/tt
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+          TT_ARTIFACT: ${{ needs.test-tools-image-amd64.outputs.produced == 'true' && format('{0}/tt/test-tools.tar', runner.temp) || '' }}
+        # Layer 1: PR touched an input of the tooling image -> must rebuild
+        # from source (the :main rolling tag still reflects the pre-PR
+        # state). Layer 2: try pulling the rolling :main tag and re-tag
+        # locally; avoids a buildx run on the hot path (every PR that
+        # changes nothing the image is built from).
+        # Layer 3: pull failed (first bootstrap of :main, network, GHCR
+        # auth gap) -> emit build_local=true and let the buildx step
+        # below take over with GHA cache.
+        # The whole decision -- rebuild because this PR changed an input of
+        # the image, use the rolling tag because it corresponds to this
+        # checkout, or rebuild because it does not or could not be pulled
+        # -- lives in script/ci/obtain_test_tools.sh, one copy for every
+        # consumer. It used to be this block, pasted into each of them,
+        # and five of the six probed the pulled image while the sixth did
+        # not: a paste is something a person has to remember to do, and no
+        # single copy looked wrong.
+        #
+        # `delegate` because the Build step below carries the GHA layer
+        # cache and gates on this step's `build_local` output -- as does
+        # the builder setup that step needs, which is why both sit after
+        # this one.
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/amd64 --local-build delegate ${TT_ARTIFACT:+--artifact "${TT_ARTIFACT}"}
+
+      - name: Set up Docker Buildx
+        # Gated on the same output as the Build step below, because that
+        # step is the only thing in this job that wants a builder: it is
+        # the one reading `cache-from: type=gha`, which needs the
+        # docker-container driver this action creates. On the hot path both
+        # are skipped, so the job stops pulling moby/buildkit and starting
+        # a container only for the post step to remove it. AFTER `obtain`
+        # and not before it, because the condition reads that step's
+        # output: placed earlier it reads an empty string, is skipped on
+        # every run, and leaves the Build step with no builder behind it.
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the run-scoped test-tools image (with GHA cache)
+        id: testtools_build
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_IMAGE }}
+          # Ownership stamp: cleanup has to ask "whose is this?" about an
+          # image compose does not track, and a tag alone answers only
+          # "what is it called". The GHA cache scope is deliberately NOT
+          # run-scoped -- buildx reuse is keyed by cache-from / cache-to,
+          # not by the image tag, so a per-run tag costs no cache.
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          load: true
+          cache-from: type=gha,scope=test-tools
+
+      - name: Run Bats kcov-fragile specs (plain mode)
+        run: ./script/test/test.sh --bats-fragile
+
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  compute-shards:
+    # Dynamic coverage shard COUNT (#725). The total is `vars.CI_SHARDS`
+    # (default 8 when unset/non-numeric), clamped to [1, 12] -- a backstop so
+    # an over-large value cannot push the matrix far past the concurrent-job
+    # budget (excess shards just queue, wasting per-shard image-pull + kcov
+    # startup ~30-60s fixed overhead). Emits a JSON array `["1/N",...,"N/N"]`
+    # the coverage matrix consumes via fromJSON. A repo variable lets the
+    # count be tuned per environment (e.g. set to a runner fleet size if base
+    # moves to self-hosted) WITHOUT editing this workflow; "shard to runner
+    # count" is not runtime-detectable on GitHub-hosted, so a config var is
+    # the source of truth.
+    needs: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.gen.outputs.shards }}
+      weights: ${{ steps.weights.outputs.blob }}
+    steps:
+      - id: gen
+        env:
+          CI_SHARDS: ${{ vars.CI_SHARDS }}
+        run: |
+          set -euo pipefail
+          n="${CI_SHARDS:-8}"
+          [[ "${n}" =~ ^[0-9]+$ ]] || n=8
+          (( n < 1 )) && n=1
+          (( n > 12 )) && n=12
+          shards="$(seq 1 "${n}" | sed "s|.*|\"&/${n}\"|" | paste -sd, -)"
+          echo "shards=[${shards}]" >> "${GITHUB_OUTPUT}"
+          echo "coverage shard count = ${n}: [${shards}]"
+
+      # The restore target, created up front so the step below reads a
+      # definite answer: present-and-non-empty means a hit, absent means a
+      # miss. The cache action creates the path itself on a hit; what this
+      # removes is the third state where the directory's absence is the
+      # only difference between the two.
+      - name: Make room for the restored weights
+        run: mkdir -p test/bats
+
+      - name: Restore shard-weights cache (ONCE, for the whole matrix)
+        # ONE lookup for the whole coverage matrix, and this job is where
+        # it belongs: every shard already waits on it for the shard list.
+        #
+        # It used to be a lookup PER SHARD, and that cannot be made safe by
+        # retrying it. The exact key carries this run's id and is written
+        # only by coverage-gate on a main push, i.e. after the shards have
+        # run, so it can never hit while they execute; all of them fall
+        # through to the `shard-weights-` prefix, which resolves to
+        # whatever the newest entry is AT THE MOMENT EACH JOB STARTS. A
+        # shard re-run after a later merge therefore reads a different blob
+        # from the siblings that already passed. _spec_weight feeds
+        # _shard_unit_files' greedy-LPT partition, so a different blob is a
+        # different partition, and each shard keeps its own slice of it:
+        # the twelve slices stop being exhaustive and disjoint, every slice
+        # still non-empty so the empty-shard guard stays quiet, and a spec
+        # can run in no shard at all.
+        #
+        # Read-only here; coverage-gate refreshes it on main pushes.
+        uses: actions/cache/restore@v6
+        with:
+          path: test/bats/.shard-weights
+          key: shard-weights-${{ github.run_id }}
+          restore-keys: |
+            shard-weights-
+
+      - name: Publish the weights blob to every shard
+        id: weights
+        # The blob travels as a job output rather than being looked up
+        # again: base64 so a job output carries it verbatim, and one output
+        # so there is nothing per-shard left to diverge. Size is not a
+        # concern at this scale -- one line of `<seconds> <spec path>` per
+        # spec in the suite, a few KB base64'd against the 1 MB an output
+        # takes -- and a blob too large or too damaged to decode fails the
+        # shard loudly instead of quietly re-partitioning it.
+        #
+        # A MISS IS A SOURCE TOO. An empty output means every shard weighs
+        # every spec by its `@test` count, which is still ONE weight source
+        # and so still a partition; what was never safe was half the matrix
+        # reading seconds while the other half counted tests.
+        run: |
+          set -euo pipefail
+          if [[ -s test/bats/.shard-weights ]]; then
+            {
+              printf 'blob='
+              base64 -w0 < test/bats/.shard-weights
+              printf '\n'
+            } >> "${GITHUB_OUTPUT}"
+            echo "shard weights: $(grep -c . test/bats/.shard-weights) spec timings, one blob for all shards"
+          else
+            printf 'blob=\n' >> "${GITHUB_OUTPUT}"
+            echo "shard weights: cache miss -- every shard partitions by @test count, from the same absent source"
+          fi
+
+      - name: Upload the published weights as the shard-weights artifact
+        # A job output cannot be fetched after the run; an artifact can. So
+        # the exact file encoded above is kept: fetched with
+        # `gh run download <run-id> -n shard-weights -D <dir>`, it is the
+        # file `just test coverage N/T <dir>/.shard-weights` partitions by,
+        # so the local shard is this run's shard (base#1410). Absent on a
+        # cache miss, where the shards weighed by `@test` count and so does
+        # a local run with no weights file.
+        uses: actions/upload-artifact@v7
+        with:
+          name: shard-weights
+          path: test/bats/.shard-weights
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  coverage:
+    # Sharded kcov coverage -- the PRIMARY unit gate and an ENFORCED PR gate
+    # (#615, ADR-00000008; amends #377). #377 left this path fully serial
+    # (~8-12 min single kcov job) and sidestepped the cost by making it
+    # main-push-only + non-gating. #615 reverses that: the kcov run is split
+    # into a matrix of shards via _shard_unit_files. #677 makes it the
+    # primary unit gate (the old 4-shard bats-unit matrix that double-ran
+    # the same specs is replaced by a single plain bats-fragile job), and
+    # the partition is now greedy weight-balanced by per-spec @test count so
+    # the slowest shard approaches total/N instead of the round-robin floor.
+    # It runs on PRs, and joins ci-rollup's `needs:` so a kcov failure
+    # blocks merge. Each shard uploads its kcov report (HTML + cobertura)
+    # as a CI artifact; the dedicated coverage-gate job downloads every
+    # shard artifact and merges them locally into one line-weighted
+    # project rate (self-hosted, no external SaaS -- ADR-00000008). The
+    # matrix rollup folds every shard's result into needs.coverage.result,
+    # so ci-rollup sees one signal.
+    #
+    # #686: kcov is now source-built into the shared alpine test-tools
+    # image, so each shard obtains that one image (same 3-layer fallback as
+    # bats-unit) instead of the old debian kcov/kcov image that apt-
+    # installed ~24 packages every shard every PR. The per-shard apt
+    # rebuild (and its APT_MIRROR_DEBIAN fragility) is gone.
+    needs: [actionlint, classify, compute-shards, test-tools-image-amd64]
+    if: needs.classify.outputs.select_coverage == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Dynamic shard total from compute-shards (vars.CI_SHARDS, default 8),
+        # replacing the hardcoded 4 (#725). _shard_unit_files / test.sh
+        # --coverage-shard accept any total T.
+        shard: ${{ fromJSON(needs.compute-shards.outputs.shards) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download this run's test-tools image
+        # Built once per arch by its test-tools-image builder (base#1588).
+        if: needs.test-tools-image-amd64.outputs.produced == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: test-tools-amd64
+          path: ${{ runner.temp }}/tt
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+          TT_ARTIFACT: ${{ needs.test-tools-image-amd64.outputs.produced == 'true' && format('{0}/tt/test-tools.tar', runner.temp) || '' }}
+        # #686: the coverage service now runs on the SAME pre-baked alpine
+        # test-tools image as bats-unit (kcov is source-built into it), so
+        # this job obtains it via the identical 3-layer fallback the
+        # bats-fragile job uses — no more debian kcov/kcov
+        # image, no per-shard apt-install, no APT_MIRROR_DEBIAN. Layer 1:
+        # PR touched an input of the tooling image -> rebuild. Layer 2:
+        # pull the rolling :main tag and re-tag locally (hot path). Layer
+        # 3: pull failed -> build below with GHA cache.
+        # The whole decision -- rebuild because this PR changed an input of
+        # the image, use the rolling tag because it corresponds to this
+        # checkout, or rebuild because it does not or could not be pulled
+        # -- lives in script/ci/obtain_test_tools.sh, one copy for every
+        # consumer. It used to be this block, pasted into each of them,
+        # and five of the six probed the pulled image while the sixth did
+        # not: a paste is something a person has to remember to do, and no
+        # single copy looked wrong.
+        #
+        # `delegate` because the Build step below carries the GHA layer
+        # cache and gates on this step's `build_local` output -- as does
+        # the builder setup that step needs, which is why both sit after
+        # this one.
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/amd64 --local-build delegate ${TT_ARTIFACT:+--artifact "${TT_ARTIFACT}"}
+
+      - name: Set up Docker Buildx
+        # Gated on the same output as the Build step below, because that
+        # step is the only thing in this job that wants a builder: it is
+        # the one reading `cache-from: type=gha`, which needs the
+        # docker-container driver this action creates. On the hot path both
+        # are skipped, so the job stops pulling moby/buildkit and starting
+        # a container only for the post step to remove it. AFTER `obtain`
+        # and not before it, because the condition reads that step's
+        # output: placed earlier it reads an empty string, is skipped on
+        # every run, and leaves the Build step with no builder behind it.
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the run-scoped test-tools image (with GHA cache)
+        id: testtools_build
+        if: steps.obtain.outputs.build_local == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_IMAGE }}
+          # Ownership stamp: cleanup has to ask "whose is this?" about an
+          # image compose does not track, and a tag alone answers only
+          # "what is it called". The GHA cache scope is deliberately NOT
+          # run-scoped -- buildx reuse is keyed by cache-from / cache-to,
+          # not by the image tag, so a per-run tag costs no cache.
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          load: true
+          cache-from: type=gha,scope=test-tools
+
+      - name: Run kcov coverage shard ${{ matrix.shard }}
+        # A step bound below the job's 60, so a hang the per-test bound
+        # misses (a stuck kcov merge, a wedged container) fails THIS step
+        # with its log, where the job bound cancels the job and names no
+        # step (base#1413). The slowest shard step across the last twelve
+        # successful self-test runs took 474 s; 15 min is about twice that.
+        timeout-minutes: 15
+        # The greedy-LPT partition (_shard_unit_files / _spec_weight) weighs
+        # specs by recorded kcov seconds, and it is a partition of the suite
+        # only if every shard weighs them identically. So the blob is not
+        # looked up here: compute-shards restored it ONCE and handed it to
+        # the whole matrix, and test.sh forwards it into the container,
+        # which decodes it -- the same decoder a local
+        # `just test coverage N/T <weights>` reaches (base#1410). An empty
+        # blob is the cache-miss case: every shard then weighs by `@test`
+        # count, from the same absent source, so the partition still holds.
+        #
+        # COVERAGE_JOBS is the shard's kcov slice count, said explicitly
+        # rather than read off the runner's cores: the same shard dealt into
+        # a different number of slices is a different run (base#1410), and
+        # a self-hosted runner or a larger hosted SKU would re-slice it.
+        env:
+          COVERAGE_JOBS: 4
+          SHARD_WEIGHTS_BLOB: ${{ needs.compute-shards.outputs.weights }}
+        run: ./script/test/test.sh --coverage-shard ${{ matrix.shard }}
+
+      - name: Upload shard coverage artifact
+        # Self-hosted, no-SaaS merge (ADR-00000008, self-hosted amendment):
+        # instead of pushing the shard's report to an external coverage
+        # SaaS, publish kcov's
+        # output dir (HTML + cobertura.xml) as a CI artifact. The
+        # coverage-gate job downloads every shard's artifact and merges
+        # them locally into one line-weighted project rate -- no coverage
+        # data leaves CI. strategy.job-index keys the per-shard name.
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-shard-${{ strategy.job-index }}
+          path: ./coverage
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  coverage-gate:
+    # Self-hosted coverage-floor gate (ADR-00000008, self-hosted
+    # amendment; supersedes the old external-SaaS merge+status gate).
+    # Downloads
+    # every coverage shard's artifact, merges the per-shard kcov cobertura
+    # reports into ONE line-weighted project rate, and fails when it is
+    # below COVERAGE_MIN. CI-agnostic: the script reads cobertura files and
+    # sets an exit code, so the SAME script gates under GitHub Actions and
+    # (after the move) GitLab CI. Joins ci-rollup's needs:, so a coverage
+    # drop below the floor blocks merge -- no branch-protection change.
+    needs: [classify, coverage]
+    if: needs.classify.outputs.select_coverage_gate == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download all coverage shard artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-shard-*
+          path: ./coverage-shards
+
+      - name: Merge shard timings into the weights file
+        # Each shard's artifact carries a timings.tsv (per-spec kcov seconds
+        # from _junit_to_timings). Merge them all into one weights file so the
+        # NEXT run's partition is time-balanced. Harmless on a first run with
+        # no timings.tsv yet (yields an empty file -> @test-count fallback).
+        # The merged file is also the matrix's RUN MANIFEST, which the
+        # verdict below reads, so this runs first.
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          bash ./script/test/drivers/coverage_gate.sh --merge-timings \
+            test/bats/.shard-weights ./coverage-shards/*/timings.tsv
+
+      - name: Coverage verdict
+        # The ONE coverage verdict (base#1411): coverage-local.yaml and
+        # `just test coverage-gate` run the identical line below, and
+        # coverage_gate_spec.bats fails if they drift apart. It is two
+        # checks, both always run:
+        #
+        # The floor. COVERAGE_MIN defaults inside the script.
+        # download-artifact lays each shard out under its own
+        # ./coverage-shards/coverage-shard-<idx>/ subdir, and the verdict
+        # takes those run directories: kcov can write BOTH a per-run AND a
+        # kcov-merged cobertura.xml inside one run's output, so the script
+        # picks EXACTLY ONE report per shard subdir (the merged one if
+        # present, else the first found) -- passing both would double-count
+        # that shard. The selection rule lives in the script, not here
+        # (base#1409). The reports are merged by per-line UNION and the rate
+        # goes to $GITHUB_STEP_SUMMARY.
+        #
+        # Every spec ran in some shard. The merged weights file names every
+        # spec some shard reported running; comparing it against the
+        # inventory of what a full coverage run covers is the only check
+        # that can see a spec that ran NOWHERE -- the floor cannot, because
+        # a missing spec contributes no lines to either side of a ratio,
+        # and dropping a well-covered one makes the reported rate go UP.
+        # EXHAUSTIVE is what it checks. Disjointness is not observable here
+        # (the merge keys on the spec path, so a spec two shards both ran
+        # reads back as one entry) and does not need to be: the reports are
+        # merged by per-line union, so a spec that ran TWICE costs runtime
+        # while a spec that ran NOWHERE costs the gate its meaning.
+        #
+        # It runs ahead of the cache save, so a partition that did not
+        # cover the suite fails the job instead of seeding the next run's
+        # weights.
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          manifest=test/bats/.shard-weights
+          run_dirs=(./coverage-shards/*/)
+          bash ./script/test/drivers/coverage_gate.sh --verdict "${manifest}" "${run_dirs[@]}"
+
+      - name: Save shard-weights cache (main-push only)
+        # Only authoritative main-branch pushes refresh the shared weights;
+        # PR runs stay read-only so PR-runner noise never poisons them. The
+        # run-id key always creates a fresh entry; the coverage restore step's
+        # `shard-weights-` restore-keys prefix then picks the most recent.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: test/bats/.shard-weights
+          key: shard-weights-${{ github.run_id }}
+
+  acceptance:
+    name: Acceptance (${{ matrix.platform }})
+    needs: [actionlint, classify, test-tools-image-amd64, test-tools-image-arm64]
+    # classify's map decides (base#1584): the consumer gets the whole
+    # checkout (script/ci/acceptance.sh:90, `cp -a`), so only a diff of
+    # docs or `*_spec.bats` leaves drops it. Off a pull request it runs.
+    if: needs.classify.outputs.select_acceptance == 'true'
+    # Acceptance level (ISTQB, ADR-00000018): verify what the downstream
+    # CONSUMER receives -- scaffold a synthesized downstream repo via
+    # init.sh, then drive the delivered framework + its UX (`just docker`
+    # / `just base` / `just template` verbs, help, completion, generated
+    # layout) from the consumer's chair (UAT + OAT). This is distinct from
+    # the `system` job, which exercises base's OWN image lifecycle +
+    # build-gate (System level). See doc/test/acceptance.md.
+    #
+    # A2 (#603): verify the init.sh -> build -> run -> exec -> stop
+    # runnability contract on BOTH arches via native runners.
+    # Static 2-entry matrix mirroring the platform->runner convention in
+    # build-worker / publish-worker / release-test-tools (#587); a shared
+    # platform->runner single-source is a follow-up in that umbrella.
+    # ci-rollup aggregates the matrixed job through
+    # needs.acceptance.result (all shards must succeed), so no
+    # rollup change is needed.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            hardware: amd64
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            hardware: arm64
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    # The heaviest job here: it scaffolds a consumer repo and builds its
+    # image stages, once per arch, on a runner that may be self-hosted.
+    timeout-minutes: 120
+    env:
+      # The TOML parser the scaffolded repo reads its configuration
+      # through. The shim provisions this image itself when nothing pins
+      # it, and this job pins it so what it measures is the consumer's
+      # lifecycle rather than a docker build inside it -- the same reason
+      # the tooling image is obtained in a step of its own above. A pinned
+      # value is left alone by the shim.
+      TOML_BRIDGE_IMAGE: toml-bridge:local
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        # Use the docker driver (not docker-container) so the run-scoped
+        # test-tools image lives in the host docker daemon's image store. The subsequent
+        # `./build.sh test` invokes `docker compose build`, whose
+        # `FROM ${TEST_TOOLS_IMAGE}` lookup hits the host daemon — with
+        # docker-container, buildx would have its own isolated store and
+        # the FROM would try to pull from docker.io and fail
+        # (`pull access denied, repository does not exist`). Trade-off:
+        # the layer-3 fallback rebuild here is uncached (GHA cache
+        # requires docker-container); since the hot path is `docker pull
+        # :main` (no buildx involved), the cache loss only matters in
+        # the bootstrap window or when Dockerfile.test-tools changes.
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver: docker
+
+      - name: Download this run's test-tools image
+        # Built once per arch by its test-tools-image builder (base#1588).
+        if: needs[format('test-tools-image-{0}', matrix.arch)].outputs.produced == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: test-tools-${{ matrix.arch }}
+          path: ${{ runner.temp }}/tt
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+          TT_ARTIFACT: ${{ needs[format('test-tools-image-{0}', matrix.arch)].outputs.produced == 'true' && format('{0}/tt/test-tools.tar', runner.temp) || '' }}
+        # The same obtain script the other five consumers call, and this
+        # job is the reason it is a script. It used to pull the rolling tag
+        # and `exit 0` -- no probe, alone among the six -- so a stale
+        # `:main` passed a check it should have failed and a racing
+        # republish reddened it with no self-heal. It is the job the
+        # mitigation was written for: it scaffolds a downstream repo and
+        # runs `just docker build test`, whose lint stage is
+        # `FROM ${TEST_TOOLS_IMAGE}`.
+        #
+        # `inline` because the buildx setup above uses `driver: docker`, so
+        # `docker compose build`'s `FROM ${TEST_TOOLS_IMAGE}` resolves
+        # against the host daemon; the container driver's isolated store
+        # cannot serve it, and that driver has no GHA cache to lose.
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform ${{ matrix.platform }} --local-build inline ${TT_ARTIFACT:+--artifact "${TT_ARTIFACT}"}
+
+      - name: Resolve the pinned just version
+        id: just-pin
+        # ONE declaration, read rather than restated: ARG JUST_VERSION in
+        # dockerfile/Dockerfile.test-tools, via the shipped accessor. The
+        # `just-version` input below used to be omitted, which installed
+        # whatever `just` released most recently -- so a parsing change
+        # upstream turned this job red on a day nobody touched the repo,
+        # blamed on an unrelated diff, and the e2e job ran a different
+        # `just` from the one baked into the image the rest of the suite
+        # uses. Reading the declaration makes the image, this job and the
+        # number the watch bumps ONE number.
+        #
+        # The resolve is its own statement, under `set -euo pipefail`,
+        # rather than a command substitution inside the line that writes
+        # the output: an accessor that fails would otherwise still write
+        # an empty `version=` and leave the step green, which hands
+        # the install step a blank version.
+        run: |
+          set -euo pipefail
+          version="$(./dist/script/base/just-version.sh)"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install just (container-ops entry point)
+        # The e2e job drives the runnability contract through the SAME
+        # `just` verbs downstream users invoke (post-#573 the documented
+        # entry is `just`), so a broken script/docker/justfile is caught
+        # here. `just` ships nowhere on ubuntu-latest; the other CI jobs
+        # call ./script/test/test.sh directly and need no just. (The official
+        # `just.systems/install.sh` returns 403 from GHA runners.) The
+        # install fetches the release tarball and SHA256SUMS through
+        # script/ci/retry.sh, so one upstream 5xx does not fail the job;
+        # the setup-just action it replaced gave up after three tries on a
+        # GitHub API 504, base#1562.
+        env:
+          JUST_VERSION: ${{ steps.just-pin.outputs.version }}
+        run: ./script/ci/install-just.sh "${JUST_VERSION}"
+
+      - name: Check the just on PATH is the pin
+        # Naming the pin is not proof of the binary: ask the `just` the
+        # steps below will run, and compare it to the declaration. This is
+        # also the job's own record that it runs `just`: since base#1409
+        # every `just` verb lives in script/ci/acceptance.sh, and the tool
+        # provenance lint reads a job's `run:` shells, not the repo scripts
+        # they call.
+        run: |
+          set -euo pipefail
+          observed="$(just --version)"
+          ./script/ci/test-tools-pins.sh check JUST_VERSION "${observed}"
+          echo "just: ${observed}, which is the pin"
+
+      - name: Scaffold a consumer and drive its just verbs (script/ci/acceptance.sh)
+        # Every acceptance step -- the toml-bridge build, init.sh into a
+        # run-keyed temp repo, the unpinned tooling build (base#1172), the
+        # test + devel stage builds, the runnability contract (base#579), the
+        # foreground run, start, setup apply, a real prune, base update,
+        # base completions (base#769) and template new (base#785) -- lives in ONE
+        # script, which `just test acceptance` runs too, so the pre-PR mirror
+        # runs exactly what this job runs (base#1409). What stays above is
+        # what only a runner has: the buildx driver, the run-scoped tooling
+        # image, and the pinned `just`.
+        #
+        # setup-tui (the interactive TUI) is intentionally NOT exercised:
+        # driving it for real needs a pseudo-TTY; it stays covered by the
+        # unit tui_spec.
+        run: ./script/ci/acceptance.sh
+
+      # The scaffolded consumer's image / container / network carry no
+      # ownership LABEL -- downstream tooling named them, base did not
+      # build them. The run key in their name is the proof instead, which
+      # is why the scaffold directory is keyed to the run at all.
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  system:
+    name: "System Regression Test (runtime-test smoke gate, #249)"
+    needs: [actionlint, classify, test-tools-image-amd64]
+    # P3 (#317) gated this on the narrower `system_relevant` output so
+    # PRs that change pure lint / unit-test / doc paths don't burn the
+    # docker.sock-mounted compose run (script/ci/system_paths.sh, #1011).
+    # classify's map decides: docs and unit or integration `*_spec.bats`
+    # leaves drop it; a system spec, a justfile and any other path run it.
+    if: needs.classify.outputs.select_system == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download this run's test-tools image
+        # Built once per arch by its test-tools-image builder (base#1588).
+        if: needs.test-tools-image-amd64.outputs.produced == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: test-tools-amd64
+          path: ${{ runner.temp }}/tt
+
+      - name: Obtain the run-scoped test-tools image (#317 P2 3-layer fallback)
+        id: obtain
+        env:
+          TESTTOOLS_CHANGED: ${{ needs.classify.outputs.testtools_changed }}
+          TT_ARTIFACT: ${{ needs.test-tools-image-amd64.outputs.produced == 'true' && format('{0}/tt/test-tools.tar', runner.temp) || '' }}
+        # The whole decision -- rebuild because this PR changed an input of
+        # the image, use the rolling tag because it corresponds to this
+        # checkout, or rebuild because it does not or could not be pulled
+        # -- lives in script/ci/obtain_test_tools.sh, one copy for every
+        # consumer. It used to be this block, pasted into each of them,
+        # and five of the six probed the pulled image while the sixth did
+        # not: a paste is something a person has to remember to do, and no
+        # single copy looked wrong.
+        #
+        # `delegate` because the Build step below carries the GHA layer
+        # cache and gates on this step's `build_local` output -- as does
+        # the builder setup that step needs, which is why both sit after
+        # this one.
+        run: ./script/ci/obtain_test_tools.sh "${TEST_TOOLS_IMAGE}" --platform linux/amd64 --local-build delegate ${TT_ARTIFACT:+--artifact "${TT_ARTIFACT}"}
+
+      - name: Set up Docker Buildx
+        # Gated on the same output as the Build step below, because that
+        # step is the only thing in this job that wants a builder: it is
+        # the one reading `cache-from: type=gha`, which needs the
+        # docker-container driver this action creates. On the hot path both
+        # are skipped, so the job stops pulling moby/buildkit and starting
+        # a container only for the post step to remove it. AFTER `obtain`
+        # and not before it, because the condition reads that step's
+        # output: placed earlier it reads an empty string, is skipped on
+        # every run, and leaves the Build step with no builder behind it.
+        if: ${{ steps.obtain.outputs.build_local == 'true' }}
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the run-scoped test-tools image (with GHA cache)
+        id: testtools_build
+        if: ${{ steps.obtain.outputs.build_local == 'true' }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: dockerfile/Dockerfile.test-tools
+          tags: ${{ env.TEST_TOOLS_IMAGE }}
+          # Ownership stamp: cleanup has to ask "whose is this?" about an
+          # image compose does not track, and a tag alone answers only
+          # "what is it called". The GHA cache scope is deliberately NOT
+          # run-scoped -- buildx reuse is keyed by cache-from / cache-to,
+          # not by the image tag, so a per-run tag costs no cache.
+          labels: |
+            base.ci.run=${{ env.CI_RUN_KEY }}
+          load: true
+          cache-from: type=gha,scope=test-tools
+
+      - name: Run system specs (docker.sock-mounted ci-system service)
+        # The ids come from `id`, not from a literal: this is the one job
+        # that drives compose directly instead of through test.sh, and the
+        # ci-system service takes HOST_UID / HOST_GID with no default
+        # (they own whatever the suite writes into the mounted checkout).
+        # TEST_TOOLS_IMAGE is NOT set here: it is workflow-level and
+        # run-keyed, and a spec asserts the old literal appears nowhere.
+        # BASE_CHECKOUT_PATH is the provenance compose.yaml stamps onto the
+        # network (`base.checkout.path`), also with no default: an artifact
+        # created without it can never be attributed by the scoped reclaim.
+        run: |
+          HOST_UID="$(id -u)" HOST_GID="$(id -g)" \
+            BASE_CHECKOUT_PATH="$(pwd -P)" \
+            docker compose run --rm ci-system
+
+      - name: Reclaim this run's docker artifacts
+        if: always()
+        continue-on-error: true
+        run: ./script/ci/reclaim.sh --run "${CI_RUN_KEY}" --stale 12h
+
+  worker-selftest:
+    name: System build-worker self-test (#802)
+    needs: [actionlint, classify]
+    # System level (ADR-00000018): really invoke base's OWN shared build-gate
+    # (`build-worker.yaml`) end-to-end against a minimal fixture, so a
+    # SEMANTIC break in the worker -- an input that became required with no
+    # caller passing it, a broken cache change, a matrix condition that
+    # produces no jobs, a removed build step -- turns THIS job red, instead
+    # of surfacing only when some downstream runs the worker in production.
+    # actionlint / build_worker_yaml_spec.bats only check the worker
+    # statically; this is the one part (the build-gate mechanism itself) that
+    # was never actually run in base's own CI (#802).
+    #
+    # Distinct level from the #800 Acceptance-level preflight contract test
+    # (does the CONSUMER get told what to supply) and from the `system` job
+    # above (base's own image lifecycle): this asks "does the worker itself
+    # build". Gated on classify's select_worker_selftest, which carries
+    # the map's system answer (base#1584), so doc and unit-spec PRs skip
+    # it and a workflow change re-runs it; ci-rollup passes that skip only
+    # when the key is `false`, and the `release` gate requires it before a
+    # tag.
+    #
+    # The pyramid is pushed down first: the worker's matrix + cache-scope
+    # logic is unit-tested by build_worker_compute_matrix_spec.bats /
+    # build_worker_cache_scope_spec.bats and the caller-contract preflight by
+    # ci_preflight_spec.bats -- so this residual System job only needs to
+    # prove the orchestration wires together and really builds. The fixture
+    # is a trivial alpine no-op (test/fixtures/build-worker/Dockerfile) that
+    # builds in seconds: we test the worker, not a real image.
+    if: needs.classify.outputs.select_worker_selftest == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-worker.yaml
+    with:
+      image_name: worker-selftest
+      context_path: test/fixtures/build-worker
+      merge_group_same_repo: ${{ needs.classify.outputs.merge_group_same_repo }}
+
+  config-gen-gates:
+    name: Config-gen Go gates (base#1462)
+    needs: [classify]
+    if: needs.classify.outputs.select_config_gen == 'true'
+    # The config generator's Go gates (ADR-00000039): fmt, vet, lint, race
+    # and coverage in dockerfile/Dockerfile.config-gen's test stage and the
+    # binary's usage contract, as ONE command, `just test go-gates`, which
+    # the pre-PR mirror runs too.
+    #
+    # Each config-gen job is compared WHOLE by self_test_yaml_spec.bats: its
+    # keys, its `if`, its steps (the checkout, the three just-pin steps
+    # byte for byte against literals the spec holds, which acceptance's
+    # copies are held to as well, and the one canonical step), the redpath
+    # job's matrix, and the workflow's own top-level and env keys above
+    # it. An edit to this workflow that would change how bash starts the
+    # recipe -- a step `shell:`, an `if:` on the step, a
+    # `continue-on-error`, a job or workflow `env:` such as BASH_ENV, a
+    # `defaults:` block, a setup step that exports BASH_ENV through
+    # $GITHUB_ENV -- fails that spec rather than leaving this job green
+    # with the gates unrun. The map drops select_config_gen for docs, spec
+    # leaves and exact config-gen deny-list paths.
+    runs-on: ubuntu-latest
+    # The gates' test and final stages: two docker builds and the mutation
+    # gate over the changed packages. A ceiling, not a budget; not raised
+    # by base#1547.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Full history, as base#1462 specifies; the parity spec pins it.
+          fetch-depth: 0
+
+      - name: Resolve the pinned just version
+        id: just-pin
+        # Copied from the acceptance job, which carries the rationale; the
+        # parity spec holds the two equal.
+        run: |
+          set -euo pipefail
+          version="$(./dist/script/base/just-version.sh)"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install just (container-ops entry point)
+        env:
+          JUST_VERSION: ${{ steps.just-pin.outputs.version }}
+        run: ./script/ci/install-just.sh "${JUST_VERSION}"
+
+      - name: Check the just on PATH is the pin
+        run: |
+          set -euo pipefail
+          observed="$(just --version)"
+          ./script/ci/test-tools-pins.sh check JUST_VERSION "${observed}"
+          echo "just: ${observed}, which is the pin"
+
+      - name: Run the config-gen gates
+        # The mutation baseline (base#1464) diffs against HEAD^1 on a main
+        # push and against the merge-base with origin/main otherwise.
+        env:
+          CONFIG_GEN_MUTATION_CONTEXT: "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-push' || 'pr' }}"
+        run: just test go-gates
+
+  config-gen-redpath:
+    name: Config-gen redpath shard ${{ matrix.shard }}/5${{ matrix.label }} (base#1547)
+    needs: [classify]
+    if: needs.classify.outputs.select_config_gen_redpath == 'true'
+    # Release-only (ADR-00000042): a tag push and workflow_dispatch run it,
+    # and the tag's `release` job needs it.
+    #
+    # The redpath, which plants one defect per gate in a scratch copy and
+    # requires each to go red on its own gate, split into the shards
+    # script/test/config_gen_redpath_shards.tsv names (base#1547): each job
+    # runs `just test go-redpath <shard>/5`, the cases whose row names
+    # that shard. The 5 is the table's `# shards=5`; the redpath refuses a
+    # SHARD whose N is not the table's, and self_test_yaml_spec.bats holds
+    # this matrix to exactly 1..N with N read from the table. The unmodified
+    # copy's check (rerun) has one row like every other case, so it runs in
+    # one shard per CI run, and that shard's name says so: the label below
+    # sits on the shard that row names. Every other shard's verdict rests
+    # on that one, since every shard builds the same commit from the same
+    # pinned images, and ci-rollup needs every shard.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+        include:
+          - shard: 5
+            label: " + rerun, the baseline"
+    # A ceiling, not a budget; not raised by base#1547.
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Full history, as base#1462 specifies; the parity spec pins it.
+          fetch-depth: 0
+
+      - name: Resolve the pinned just version
+        id: just-pin
+        # Copied from the acceptance job, which carries the rationale; the
+        # parity spec holds the two equal.
+        run: |
+          set -euo pipefail
+          version="$(./dist/script/base/just-version.sh)"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install just (container-ops entry point)
+        env:
+          JUST_VERSION: ${{ steps.just-pin.outputs.version }}
+        run: ./script/ci/install-just.sh "${JUST_VERSION}"
+
+      - name: Check the just on PATH is the pin
+        run: |
+          set -euo pipefail
+          observed="$(just --version)"
+          ./script/ci/test-tools-pins.sh check JUST_VERSION "${observed}"
+          echo "just: ${observed}, which is the pin"
+
+      - name: Run the config-gen gates
+        # The mutation baseline (base#1464) diffs against HEAD^1 on a main
+        # push and against the merge-base with origin/main otherwise.
+        env:
+          CONFIG_GEN_MUTATION_CONTEXT: "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-push' || 'pr' }}"
+        run: just test go-redpath ${{ matrix.shard }}/5
+
+  commit-attribution:
+    # Fails a pull request or merge group whose own commits carry AI
+    # attribution (base#1989). Only the range is walked: commits already on
+    # main are out of scope. The full history is fetched so the base commit
+    # exists to walk from. No `if:`: a push or tag run passes with a notice.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the range for AI attribution
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: bash ./script/ci/check_commit_attribution.sh
+
+  ci-rollup:
+    # Single aggregator required by branch protection. Every PR check
+    # joins this `needs:` list so branch protection never needs to
+    # change to track new sub-jobs. Pattern mirrors ros1_bridge's
+    # `ci-summary` and env/* `ci-passed`.
+    #
+    # One rule for every job in `needs:` (base#1584): a job passes when it
+    # succeeded, or when it skipped AND classify deselected it, i.e. the
+    # classify key its `if:` reads is exactly `false`. The verify step
+    # finds that key through an explicit job-to-key map, never a rewrite
+    # of the job name. A job with no key in the map (actionlint /
+    # classify / test-tools-image-amd64 / commit-attribution /
+    # doc-counts / lint-static / single-issue-pr / compute-shards) carries
+    # no `if:`, so its SKIPPED is a workflow bug
+    # and fails, as does a skip whose key is `true`, empty or missing, and
+    # every failure or cancel. The job set is read from `needs` itself, so
+    # a job added there is covered with no edit here; one that gains an
+    # `if:` but no map entry fails on its first skip. doc-counts and lint-static carry no `if:` because a doc-only
+    # edit can break them (#866). The amd64 test-tools-image builder
+    # (base#1588) has none because doc-counts and lint-static always run
+    # and consume its tar, so it always runs too and stays out of the map
+    # on purpose.
+    #
+    # Conditionally-gated jobs (shellcheck / hadolint / bats-fragile /
+    # coverage / coverage-gate / acceptance / system / worker-selftest /
+    # mutation-roster / test-tools-image-arm64) each run under `if: needs.classify.outputs.select_<job> == 'true'`;
+    # config-gen-gates runs under `select_config_gen` and config-gen-redpath
+    # under `select_config_gen_redpath`. classify writes each key, from the
+    # base side's map (script/ci/selection_at_base.sh) or, for a release-only
+    # job, from the event.
+    #
+    # `coverage` is IN `needs:` (#615, ADR-00000008): a sharded kcov PR
+    # gate -- a kcov test failure fails the matrix and this rollup. The
+    # matrix folds into needs.coverage.result, so the rollup sees one
+    # signal. `coverage-gate` is the self-hosted coverage-FLOOR gate
+    # (ADR-00000008, self-hosted amendment; replaces the removed
+    # external-SaaS project status): it merges the shard cobertura reports and
+    # fails when the project rate drops below COVERAGE_MIN. Joining it here
+    # enforces the floor through ci-rollup -- no branch-protection change,
+    # and no external SaaS.
+    #
+    # `compute-shards` is IN `needs:` and has no select_* key, so only its
+    # success passes. It is the producer the coverage matrix expands via
+    # fromJSON. Leaving it out was not a missing decoration: coverage
+    # needs it and coverage-gate needs coverage, so a compute-shards
+    # failure cascaded into two skips and the required check went green
+    # with the whole unit suite and the coverage floor never run. Those
+    # two skips fail too, because classify selected both jobs.
+    needs: [actionlint, classify, test-tools-image-amd64, test-tools-image-arm64, shellcheck, doc-counts, lint-static, mutation-roster, single-issue-pr, hadolint, bats-fragile, compute-shards, coverage, coverage-gate, acceptance, system, config-gen-gates, config-gen-redpath, commit-attribution, worker-selftest]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify upstream jobs
+        env:
+          # Every job's result and classify's outputs, read in one place
+          # (base#1584). The step prints names and results only, never this
+          # JSON: classify's outputs are in it.
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          # A fork PR is the one run in which SKIPPED stops being
+          # trustworthy. `worker-selftest` calls build-worker.yaml, whose
+          # `build` job carries the same-repo guard; on a fork PR that job
+          # skips while the worker's other jobs succeed, so
+          # needs.worker-selftest.result is `success` and the walk below
+          # would collapse a build that never happened into a green
+          # required check -- for exactly the untrusted PR. The guard is
+          # correct (untrusted code must not reach a self-hosted-eligible
+          # job); what would be wrong is reporting the resulting run as a
+          # full one. So say so, loudly, instead.
+          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || github.event_name == 'merge_group' && needs.classify.outputs.merge_group_same_repo != 'true' }}
+        run: |
+          set -euo pipefail
+          # No readable needs context is no evidence anything ran.
+          if ! jq -e 'type == "object" and length > 0' \
+              <<<"${NEEDS_JSON}" >/dev/null 2>&1; then
+            echo "::error::ci-rollup could not read the needs context"
+            exit 1
+          fi
+          # One `<verdict> <job> <result>` line per key of `needs`. A skip
+          # is excused only when the classify key the job's `if:` reads is
+          # exactly "false"; a failed classify leaves every key empty, so
+          # then no skip is. The job-to-key map is explicit, never a
+          # rewrite of the job name: config-gen-gates reads
+          # select_config_gen, and a job the map does not name has no key,
+          # so its skip fails.
+          verdicts="$(jq -r '
+            {
+              "shellcheck": "select_shellcheck",
+              "hadolint": "select_hadolint",
+              "bats-fragile": "select_bats_fragile",
+              "coverage": "select_coverage",
+              "coverage-gate": "select_coverage_gate",
+              "acceptance": "select_acceptance",
+              "system": "select_system",
+              "worker-selftest": "select_worker_selftest",
+              "config-gen-gates": "select_config_gen",
+              "config-gen-redpath": "select_config_gen_redpath",
+              "mutation-roster": "select_mutation_roster",
+              "test-tools-image-arm64": "select_test_tools_image_arm64"
+            } as $keys
+            | (.classify.outputs // {}) as $c
+            | to_entries[]
+            | .key as $j
+            | (.value.result // "") as $r
+            | (if $keys[$j] then ($c[$keys[$j]] // "") else "" end) as $k
+            | (if $r == "success" then "pass"
+               elif $r == "skipped" and $k == "false" then "excused"
+               elif $r == "skipped" then "unexcused"
+               else "fail" end) + " " + $j + " " + $r
+          ' <<<"${NEEDS_JSON}")"
+          fail=0
+          deselected=""
+          while read -r verdict job result; do
+            printf '%-18s%s\n' "${job}:" "${result:-}"
+            case "${verdict}" in
+              pass) ;;
+              excused) deselected+=" ${job}" ;;
+              unexcused)
+                echo "::error::${job} skipped although classify did not deselect it"
+                fail=1
+                ;;
+              *) fail=1 ;;
+            esac
+          done <<<"${verdicts}"
+          # The fork-PR branch (see IS_FORK_PR above). Deliberately a hard
+          # failure and not a warning: a required check is a claim that the
+          # commit was fully tested, and on a fork PR that claim is false
+          # because the self-hosted-eligible jobs were guarded off. The
+          # maintainer's path is to re-push the contribution as a same-repo
+          # branch, which is the standard posture for a public repo whose
+          # org has a self-hosted runner.
+          if [[ "${IS_FORK_PR}" == "true" ]]; then
+            echo "::error::Fork PR, or a merge group not proven same-repository: the self-hosted-eligible jobs were skipped by the same-repo guard, so this run does not certify the commit. Re-push the contribution as a same-repository branch to get a full run."
+            fail=1
+          fi
+          # Said only where it is true, and only when the answer is a
+          # pass: a run that FAILED is described by its failure, not by
+          # what it skipped. A doc-only PR resolves this check green beside
+          # a row of grey skips, and a reviewer reading only the required
+          # check would see a green identical to a full run's.
+          if [[ "${fail}" -eq 0 && -n "${deselected}" ]]; then
+            doc_only="$(jq -r '[(.classify.outputs // {}) | to_entries[]
+                | select(.key | startswith("select_")) | .value]
+                | (length > 0 and all(. == "false"))' <<<"${NEEDS_JSON}")"
+            if [[ "${doc_only}" == "true" ]]; then
+              echo "::notice::Passed as a doc-only change: the diff touched nothing but Markdown under doc/, README.md, LICENSE and CONTEXT.md, so every gated job above skipped by design. This green means the classification held, not that the suite ran."
+            else
+              echo "::notice::Passed with jobs classify deselected for this run, skipped by design:${deselected}"
+            fi
+          fi
+          exit "${fail}"
+
+  release:
+    # The tag path's own gate. It does NOT go through ci-rollup (ci-rollup
+    # is not a `needs:` here), so every gate a tag must clear has to be
+    # named in this list -- and `coverage-gate` was not, which left the
+    # coverage FLOOR enforced on PRs and unenforced on the one path that
+    # produces an artifact users consume.
+    needs: [test-tools-image-amd64, test-tools-image-arm64, shellcheck, doc-counts, lint-static, mutation-roster, single-issue-pr, hadolint, bats-fragile, coverage, coverage-gate, acceptance, system, config-gen-gates, config-gen-redpath, commit-attribution, worker-selftest]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # base#1143 / base#1712: the same guard release-worker.yaml runs before
+      # its Release. needs: above proves the commit is green, which a PR head
+      # that was never merged also is; this asks whether it is on main. The
+      # checkout is shallow and carries no remote main, so main is fetched
+      # here and the ancestry decision lives in verify-tag-on-main.sh
+      # (host-tested under `just test`). It reads GITHUB_SHA from the env.
+      - name: Verify the tagged commit is on main
+        run: |
+          git fetch --no-tags --prune origin \
+            '+refs/heads/main:refs/remotes/origin/main'
+          bash script/ci/verify-tag-on-main.sh
+
+      - name: Assemble release notes for current tag
+        # script/release/release_notes.sh, not an inline awk. The awk this
+        # replaces printed everything between `## [<tag>]` and the next
+        # `## [` and nothing looked at the result: an awk that matches
+        # nothing exits 0 and writes an EMPTY file, which
+        # action-gh-release accepts without complaint. So a doc-only PR
+        # renaming or reformatting one heading shipped a release whose
+        # whole body was the autogenerated PR-title list, with green CI
+        # and no warning. The script REFUSES -- no section for the tag, a
+        # section in two files, or an assembled body carrying no entry --
+        # or a body over GitHub's 125,000-character release-body cap -- and
+        # `run:` is `bash -e`, so a refusal fails the release instead of
+        # publishing an empty page or handing the API a body it answers
+        # with a 422. It also assembles a promoted final release from its
+        # RC sections, merged category by category.
+        run: |
+          script/release/release_notes.sh "${GITHUB_REF_NAME}" \
+            > /tmp/release-notes.md
+          echo "--- Assembled release notes ---"
+          cat /tmp/release-notes.md
+
+      # base's own release asks the same classifier the downstream worker
+      # asks (script/ci/release-ref.sh), out of base's own checkout. The
+      # inline `contains(github.ref_name, '-')` that used to sit on the
+      # `prerelease:` line below was the second of three hand-kept copies
+      # of one rule.
+      - name: Classify the release ref
+        id: ref
+        env:
+          REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          prerelease="$(./script/ci/release-ref.sh prerelease "${REF}")"
+          printf 'prerelease=%s\n' "${prerelease}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${prerelease} (ref=${REF})"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          body_path: /tmp/release-notes.md
+          # No autogenerated notes. With both, the two sources drown each
+          # other: the v0.42.0 body measured 26,690 characters, of which
+          # the curated part was the first five lines and the remaining
+          # ~170 were raw PR titles -- the commit log with extra steps.
+          # The curated body is now complete (a final release carries the
+          # union of its RCs) and it is the whole page.
+          generate_release_notes: false
+          # The classification comes from the step that ran release-ref.sh,
+          # never from an expression written here: one classifier of a git
+          # ref, and it REFUSES a ref it cannot read instead of calling it
+          # final. A spec enforces this.
+          prerelease: ${{ steps.ref.outputs.prerelease }}
+          # No `files:`. GitHub attaches its own source archives
+          # (tarball_url / zipball_url) to every release, and they hold the
+          # FULL tracked tree. This job used to build a second pair beside
+          # them from a hardcoded `cp -r` operand list -- a strictly worse
+          # subset that silently omitted whatever nobody remembered to add
+          # to the list, and that failed the entire release at tag push the
+          # moment one operand went missing. Do not re-add one: the
+          # downstream archive assembled by release-worker.yaml is a
+          # different artifact (a curated payload, declared in
+          # script/ci/release/archive.manifest), not this one.
