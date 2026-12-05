@@ -4,6 +4,8 @@
 
 模型與 engine 由呼叫端在執行期掛載。CLI 以 PNG 讀取目標圖、參考圖及參考遮罩，並輸出單通道 PNG。每組 prompt 指定一張參考圖與遮罩，模型目錄須含對應 prompt 數量的 `instance_nN.onnx`。
 
+在無 GPU 的部署或驗收環境，可在 `MODEL_DIR` 前加 `--ep cpu`。操作方式與量測見 [Rust CPU 推論](rust-cpu.md)。
+
 Linux glibc 上，`seggpt-infer` 在載入 session 後預設呼叫 `malloc_trim(0)`。若要比較原配置，可設定 `SEGGPT_MEMORY_EXPERIMENT=baseline`。
 
 同一份 Dockerfile 可用 `--build-arg TRT_BUILDER_RESOURCES=prebuilt` 建置只保留 TensorRT 推論所需函式庫的映像。啟動時在 `MODEL_DIR` 前加 `--tensorrt-context`。目錄須含對應的 `instance_nN_ctx.onnx`，以及 context 以相對路徑參照的引擎。部署 GPU 架構與 TensorRT 版本須符合預建環境。預建與量測步驟見 [Rust 記憶體報告](rust-memory.md)。

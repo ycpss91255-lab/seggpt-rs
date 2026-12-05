@@ -48,6 +48,14 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 回應會寫入 `http-mask.json`。未指定模型組合時，`just run` 預設載入 `instance_n1.onnx`。HTTP API 文件包含請求欄位、TensorRT EP context 啟動方式和 CLI 逐像素比對。 [HTTP API](rust-http.md)
 
+## CPU 模式
+
+`seggpt-infer` 和 `seggpt-http` 可用 `--ep cpu` 進行無 GPU 驗收。在 Ryzen 9 5950X 上，使用一組參考圖與遮罩時，純推論每張約需 4.5 秒，不適合部署。執行驗收前，請先準備測試資料及 PyTorch FP32 golden 結果。[CPU 設定與實測](rust-cpu.md)
+
+```bash
+just cpu-accept
+```
+
 ## Jetson AGX Orin
 
 在 JetPack 6 aarch64 上，依 Jetson 文件準備 checkout 和模型，再建置 L4T 容器與 Rust 執行檔。CUDA、TensorRT 的執行方式及實機量測見 Jetson 文件與 #11。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)

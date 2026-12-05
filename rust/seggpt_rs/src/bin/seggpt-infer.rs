@@ -1,5 +1,8 @@
 use image::{GrayImage, RgbImage};
-use seggpt_rs::{Input, Mode, Pixels, SegGpt};
+use seggpt_rs::{Input, Mode, Pixels};
+
+mod runtime_options;
+use runtime_options::RuntimeEp;
 use std::{
     env,
     error::Error,
@@ -9,8 +12,9 @@ use std::{
 };
 
 const USAGE: &str = "Usage: seggpt-infer MODEL_DIR TARGET OUTPUT REF MASK [REF MASK ...]
-Run CUDA FP32 instance segmentation. Images and masks use PNG.
+Run FP32 instance segmentation. Images and masks use PNG.
 MODEL_DIR must contain instance_nN.onnx for N reference pairs.
+  --ep cpu|cuda       Select ONNX Runtime execution provider (default: cuda).
   --tensorrt-context  Load a prebuilt instance_nN_ctx.onnx and its relative engine.
   --measure           Report IDLE / INFER / DONE and wait for RUN / EXIT on stdin.";
 
@@ -38,7 +42,7 @@ fn checkpoint(event: &str, signal: &str) -> Result<()> {
     Ok(())
 }
 
-fn infer(args: &[PathBuf], tensorrt_context: bool, measure: bool) -> Result<()> {
+fn infer(args: &[PathBuf], backend: RuntimeEp, measure: bool) -> Result<()> {
     let target = image::open(&args[1])?.into_rgb8();
     let target_shape = rgb_shape(&target);
     let mut images = Vec::new();
@@ -65,11 +69,7 @@ fn infer(args: &[PathBuf], tensorrt_context: bool, measure: bool) -> Result<()> 
             data: Pixels::U8(mask.as_raw()),
         })
         .collect();
-    let mut model = if tensorrt_context {
-        SegGpt::with_tensorrt_context(&args[0])
-    } else {
-        SegGpt::new(&args[0])
-    };
+    let mut model = backend.model(&args[0]);
     if measure {
         model.prepare(Mode::Instance, refs.len())?;
         checkpoint("IDLE", "RUN")?;
@@ -98,13 +98,21 @@ fn infer(args: &[PathBuf], tensorrt_context: bool, measure: bool) -> Result<()> 
     Ok(())
 }
 
-fn main() -> ExitCode {
+fn run() -> Result<ExitCode> {
     let mut args = env::args_os().skip(1).peekable();
-    let mut tensorrt_context = false;
+    let mut backend = None;
     let mut measure = false;
     while let Some(flag) = args.peek() {
         if flag == "--tensorrt-context" {
-            tensorrt_context = true;
+            RuntimeEp::select(&mut backend, RuntimeEp::TensorRtContext)?;
+        } else if flag == "--ep" {
+            args.next();
+            let selected = args.next();
+            RuntimeEp::select(
+                &mut backend,
+                RuntimeEp::parse_ep(selected.as_deref().and_then(|value| value.to_str()))?,
+            )?;
+            continue;
         } else if flag == "--measure" {
             measure = true;
         } else {
@@ -115,15 +123,22 @@ fn main() -> ExitCode {
     let args: Vec<PathBuf> = args.map(PathBuf::from).collect();
     if args.len() == 1 && (args[0].as_os_str() == "--help" || args[0].as_os_str() == "-h") {
         println!("{USAGE}");
-        return ExitCode::SUCCESS;
+        return Ok(ExitCode::SUCCESS);
     }
     if args.len() < 5 || args.len().is_multiple_of(2) {
         eprintln!("{USAGE}");
-        return ExitCode::from(2);
+        return Ok(ExitCode::from(2));
     }
-    if let Err(error) = infer(&args, tensorrt_context, measure) {
+    if let Err(error) = infer(&args, backend.unwrap_or(RuntimeEp::Cuda), measure) {
         eprintln!("{error}");
-        return ExitCode::FAILURE;
+        return Ok(ExitCode::FAILURE);
     }
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    run().unwrap_or_else(|error| {
+        eprintln!("{error}");
+        ExitCode::from(2)
+    })
 }
