@@ -47,7 +47,7 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 ## Jetson AGX Orin
 
-在 JetPack 6 aarch64 上，依 Jetson 文件準備 checkout 和模型，再建置 L4T 容器與 Rust 執行檔。CUDA、TensorRT 的執行方式及實機量測見 Jetson 文件與 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
+在 JetPack 6 aarch64 上，依 Jetson 文件準備 checkout 和模型，再建置 L4T 容器與 Rust 執行檔。CUDA、TensorRT 的執行方式及實機量測見 Jetson 文件與 #11。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
 ```bash
 just jetson-image

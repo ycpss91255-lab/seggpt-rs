@@ -47,7 +47,7 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 ## Jetson AGX Orin
 
-在 JetPack 6 aarch64 上，按照 Jetson 文档准备克隆目录和模型，再构建 L4T 容器和 Rust 可执行文件。CUDA、TensorRT 的运行方式和实机测量见 Jetson 文档与 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
+在 JetPack 6 aarch64 上，按照 Jetson 文档准备克隆目录和模型，再构建 L4T 容器和 Rust 可执行文件。CUDA、TensorRT 的运行方式和实机测量见 Jetson 文档与 #11。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
 ```bash
 just jetson-image
