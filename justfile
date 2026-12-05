@@ -2,6 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 tools := "tools/deploy_quant"
 http_image := "seggpt-http:local"
+onnx_export_image := "seggpt-onnx-export:local"
 
 build *flags:
     docker build -t {{http_image}} rust {{flags}}
@@ -13,6 +14,23 @@ run *models:
             --mount "type=bind,src=$model_dir,dst=/models,readonly" {{http_image}} /models "$@"
 
 test: rust-runtime-test
+
+onnx-export-image:
+    nice -n 10 docker build -t {{onnx_export_image}} tools/onnx_export
+
+[positional-arguments]
+onnx-export model_dir output_dir:
+    model_dir=$(realpath -e -- "$1"); mkdir -p -- "$2"; output_dir=$(realpath -e -- "$2"); \
+        nice -n 10 docker run --cpus=4 --rm --network none \
+            --mount "type=bind,src=$model_dir,dst=/checkpoint,readonly" \
+            --mount "type=bind,src=$PWD/model,dst=/checkpoint-config,readonly" \
+            --mount "type=bind,src=$output_dir,dst=/output" \
+            {{onnx_export_image}} export_onnx.py --n 1; \
+        nice -n 10 docker run --cpus=4 --rm --network none \
+            --mount "type=bind,src=$model_dir,dst=/checkpoint,readonly" \
+            --mount "type=bind,src=$PWD/model,dst=/checkpoint-config,readonly" \
+            --mount "type=bind,src=$output_dir,dst=/output" \
+            {{onnx_export_image}} export_onnx.py --n 2
 
 deploy-quant-test:
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={{tools}} python3 -m unittest discover -s {{tools}}/tests

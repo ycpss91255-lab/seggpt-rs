@@ -1,9 +1,11 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
 import torch
 
+import export_onnx
 import torch_model
 
 
@@ -21,3 +23,8 @@ class StandaloneExportTests(unittest.TestCase):
             self.assertFalse(loaded.training)
             for name, value in model.state_dict().items():
                 torch.testing.assert_close(loaded.state_dict()[name], value)
+
+    @unittest.skipUnless(os.environ.get("SEGGPT_WORKSPACE") == "/", "需使用匯出映像")
+    def test_container_paths(self):
+        self.assertEqual(export_onnx.OUTPUT, Path("/output"), "ONNX 應寫到容器的輸出掛載點")
+        self.assertEqual(torch_model.CHECKPOINT, Path("/checkpoint/seggpt_vit_large.pth"))

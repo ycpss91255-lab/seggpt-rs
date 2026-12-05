@@ -25,7 +25,7 @@ def workspace_root(checkout):
 CHECKOUT = Path(__file__).resolve().parents[2]
 ROOT = workspace_root(CHECKOUT)
 DATA = ROOT / "data/testset"
-OUTPUT = ROOT / "output"
+OUTPUT = Path(os.environ.get("SEGGPT_OUTPUT", ROOT / "output"))
 SIDE = 448
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
