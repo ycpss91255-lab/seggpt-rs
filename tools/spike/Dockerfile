@@ -6,7 +6,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir numpy==1.26.4 opencv-python-headless==4.10.0.84 onnx==1.19.1
+RUN pip install --no-cache-dir numpy==1.26.4 opencv-python-headless==4.10.0.84 onnx==1.19.1 Pillow==13.0.0
+RUN python -c "from PIL import Image"
 
 # ORT 與 TensorRT 工具使用獨立的 venv。
 RUN python -m venv /opt/ort \
