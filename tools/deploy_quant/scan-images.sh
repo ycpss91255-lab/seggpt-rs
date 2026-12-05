@@ -11,7 +11,7 @@ scanner=(docker run --rm -v "$workspace:/ws" seggpt-i44-trivy:local
          --cache-dir /ws/.cache/i44-trivy)
 "${scanner[@]}" image --download-db-only
 if [[ $# == 0 ]]; then
-    set -- python rust
+    set -- rust
 fi
 for implementation in "$@"; do
     "${scanner[@]}" --version > "$out/trivy-$implementation-version.txt"

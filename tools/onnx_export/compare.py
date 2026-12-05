@@ -217,12 +217,10 @@ def markdown(results, groups, sweep, errors, rust_output, unverified_sweep=()):
               "## ONNX 重現指令", "", "從 repo 根目錄執行。每個 sweep 使用獨立程序，"
               "量測前用 `docker ps` 確認無其他推論容器。", "",
               "```sh", 'spike() { just --justfile tools/spike/justfile "$@"; }',
-              "spike onnx-test", "spike onnx-testset",
-              'for n in 1 2 4 8; do spike onnx-export "$n"; done',
-              "spike onnx-torch-ref fp32", "spike onnx-torch-ref tf32", "spike onnx-ort-py",
-              'for n in 1 2 4 8; do spike onnx-torch-ref fp32 --sweep --n "$n"; done',
-              'for n in 1 2 4 8; do spike onnx-torch-ref tf32 --sweep --n "$n"; done',
-              'for n in 1 2 4 8; do spike onnx-ort-py --sweep --n "$n"; done',
+              "spike onnx-testset",
+              'just onnx-export-image',
+              'just onnx-export "$SEGGPT_WORKSPACE/model" "$SEGGPT_WORKSPACE/output"',
+              'just torch-golden "$SEGGPT_WORKSPACE/model" "$SEGGPT_WORKSPACE/data/testset" "$SEGGPT_WORKSPACE/output"',
               "spike onnx-compare" + "".join(f" --unverified-sweep {label}"
                                             for label in unverified_sweep), "```", ""]
     return "\n".join(lines)

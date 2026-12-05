@@ -10,7 +10,7 @@ import baseline
 
 class BaselineTest(unittest.TestCase):
     def test_resume_preserves_complete_round_on_gpu_contention(self):
-        modes = ("python", "python-ort-cuda", "cuda", "tensorrt-empty", "tensorrt-cached")
+        modes = ("cuda", "tensorrt-empty", "tensorrt-cached")
         complete = [{"mode": mode, "sample": 0, "idle_rss_bytes": 42} for mode in modes]
         partial = [{"mode": "python", "sample": 1, "error": "舊量測失敗"}]
         with TemporaryDirectory() as folder:
@@ -32,9 +32,9 @@ class BaselineTest(unittest.TestCase):
                     baseline.main()
 
             run.assert_called_once()
-            self.assertEqual(run.call_args.args[2:4], ("python", 1))
+            self.assertEqual(run.call_args.args[2:4], ("cuda", 1))
             self.assertEqual(json.loads(result.read_text()), complete + [
-                {"mode": "python", "sample": 1, "case": "bike-packing-n1", "idle_rss_bytes": 43},
+                {"mode": "cuda", "sample": 1, "case": "bike-packing-n1", "idle_rss_bytes": 43},
             ])
 
     def test_resume_rejects_a_different_case(self):
@@ -55,33 +55,6 @@ class BaselineTest(unittest.TestCase):
                     baseline.main()
             check.assert_not_called()
             self.assertEqual(json.loads(result.read_text()), original)
-
-    def test_python_ort_pair_uses_same_image_and_only_changes_trim(self):
-        with TemporaryDirectory() as folder:
-            workspace = Path(folder)
-            with (
-                patch.object(sys, "argv", ["baseline", "--python-ort-pair", "--samples", "2"]),
-                patch.object(baseline, "CHECKOUT", workspace / "checkout"),
-                patch.object(baseline, "output", return_value=folder),
-                patch.object(baseline, "check_gpu", return_value="空閒") as check,
-                patch.object(baseline, "run", return_value={"idle_rss_bytes": 42}) as run,
-                patch("sys.stderr"),
-            ):
-                try:
-                    baseline.main()
-                except SystemExit as error:
-                    self.assertEqual(error.code, 0, "配對對照應可由基線入口執行")
-
-            calls = [call.args for call in run.call_args_list]
-            self.assertEqual([(call[2], call[3]) for call in calls], [
-                ("python-ort-cuda", 0), ("python-ort-cuda-trim", 0),
-                ("python-ort-cuda-trim", 1), ("python-ort-cuda", 1),
-            ])
-            self.assertEqual(calls[0][4] + ("--malloc-trim",), calls[1][4])
-            self.assertIn("seggpt-rust-spike:local", calls[0][4])
-            self.assertEqual(check.call_count, 5)
-            artifacts = workspace / "output/i54/python-ort-pair"
-            self.assertEqual(len(json.loads((artifacts / "baseline.json").read_text())), 4)
 
     def test_full_round_measures_cached_trt_after_engine_creation(self):
         with TemporaryDirectory() as folder:
@@ -106,5 +79,5 @@ class BaselineTest(unittest.TestCase):
                 baseline.main()
 
             self.assertEqual(modes, [
-                "python", "python-ort-cuda", "cuda", "tensorrt-empty", "tensorrt-cached",
+                "cuda", "tensorrt-empty", "tensorrt-cached",
             ])
