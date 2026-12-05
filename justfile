@@ -14,6 +14,11 @@ run *models:
 
 test: rust-runtime-test
 
+# 不掛載 GPU，以 PyTorch FP32 golden 驗收 CPU 推論。
+[positional-arguments]
+cpu-accept *args:
+    just --justfile rust/justfile cpu-accept "$@"
+
 deploy-quant-test:
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={{tools}} python3 -m unittest discover -s {{tools}}/tests
 

@@ -3,10 +3,12 @@
 Rust HTTP 服務預設監聽 `0.0.0.0:8888`。可透過 `SEGGPT_HTTP_BIND` 設定監聽位址與埠。
 
 ```text
-seggpt-http [--tensorrt-context] MODEL_DIR [MODE N ...]
+seggpt-http [--ep cpu|cuda | --tensorrt-context] MODEL_DIR [MODE N ...]
 ```
 
 每組 `MODE N` 指定一個執行模式與參考組數。預設載入 `instance 1`。例如 `/models instance 1 instance 2 semantic 4` 會在監聽前建立三個 session，使用同一程序中對應的 session 回應後續請求。CUDA FP32 使用 `instance_nN.onnx` 或 `semantic_nN.onnx`。加上 `--tensorrt-context` 會使用帶有 `_ctx` 後綴的模型及其相對路徑的預建引擎。每個已載入的模型都會占用記憶體，部署時請依 GPU 容量選擇組合。任何模型或 EP 載入失敗時程序會退出。
+
+HTTP 服務預設使用 CUDA FP32。設定 `--ep cpu` 可使用一般 ONNX 模型在 CPU 執行，回應的 `gpu_mem_mb` 為 0。操作方式與量測見 [Rust CPU 推論](rust-cpu.md)。
 
 ## GET /healthz
 
