@@ -32,6 +32,17 @@ onnx-export model_dir output_dir:
             --mount "type=bind,src=$output_dir,dst=/output" \
             {{onnx_export_image}} export_onnx.py --n 2
 
+[positional-arguments]
+torch-golden model_dir testset_dir output_dir:
+    model_dir=$(realpath -e -- "$1"); testset_dir=$(realpath -e -- "$2"); \
+        mkdir -p -- "$3"; output_dir=$(realpath -e -- "$3"); \
+        nice -n 10 docker run --cpus=4 --rm --network none \
+            --mount "type=bind,src=$model_dir,dst=/checkpoint,readonly" \
+            --mount "type=bind,src=$PWD/model,dst=/checkpoint-config,readonly" \
+            --mount "type=bind,src=$testset_dir,dst=/testset,readonly" \
+            --mount "type=bind,src=$output_dir,dst=/output" \
+            {{onnx_export_image}} torch_ref.py
+
 deploy-quant-test:
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={{tools}} python3 -m unittest discover -s {{tools}}/tests
 

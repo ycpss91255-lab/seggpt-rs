@@ -19,4 +19,7 @@ check onnx-export 'nice -n 10 docker run --cpus=4' /ws/model /ws/output/rebuilt 
 check onnx-export 'dst=/checkpoint,readonly' /ws/model /ws/output/rebuilt || failed=1
 check onnx-export 'export_onnx.py --n 1' /ws/model /ws/output/rebuilt || failed=1
 check onnx-export 'export_onnx.py --n 2' /ws/model /ws/output/rebuilt || failed=1
+check torch-golden 'nice -n 10 docker run --cpus=4' /ws/model /ws/data/testset /ws/output/rebuilt || failed=1
+check torch-golden 'dst=/testset,readonly' /ws/model /ws/data/testset /ws/output/rebuilt || failed=1
+check torch-golden 'torch_ref.py' /ws/model /ws/data/testset /ws/output/rebuilt || failed=1
 exit "$failed"

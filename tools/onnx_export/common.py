@@ -24,7 +24,7 @@ def workspace_root(checkout):
 
 CHECKOUT = Path(__file__).resolve().parents[2]
 ROOT = workspace_root(CHECKOUT)
-DATA = ROOT / "data/testset"
+DATA = Path(os.environ.get("SEGGPT_TESTSET", ROOT / "data/testset"))
 OUTPUT = Path(os.environ.get("SEGGPT_OUTPUT", ROOT / "output"))
 SIDE = 448
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -65,20 +65,20 @@ def load(case):
     )
 
 
-def resized(target, refs, masks):
+def resized(target, refs, masks, side=SIDE):
     def linear(image):
-        return cv2.resize(image, (SIDE, SIDE), interpolation=cv2.INTER_LINEAR)
+        return cv2.resize(image, (side, side), interpolation=cv2.INTER_LINEAR)
 
     return (
         linear(target),
         [linear(image) for image in refs],
-        [cv2.resize((mask > 0).astype(np.uint8) * 255, (SIDE, SIDE),
+        [cv2.resize((mask > 0).astype(np.uint8) * 255, (side, side),
                     interpolation=cv2.INTER_NEAREST) for mask in masks],
     )
 
 
-def inputs(target, refs, masks):
-    target, refs, masks = resized(target, refs, masks)
+def inputs(target, refs, masks, side=SIDE):
+    target, refs, masks = resized(target, refs, masks, side)
     images = np.stack([np.concatenate((ref, target)) for ref in refs])
     masks = np.stack([np.concatenate((mask, np.zeros_like(mask))) for mask in masks])
     masks = np.repeat(masks[..., None], 3, axis=-1)

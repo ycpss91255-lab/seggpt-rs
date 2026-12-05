@@ -11,8 +11,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SEGGPT_WORKSPACE=/ \
     SEGGPT_CHECKPOINT=/checkpoint/seggpt_vit_large.pth \
     SEGGPT_MODEL_CONFIG=/checkpoint-config/seggpt_vit_large.yaml \
+    SEGGPT_TESTSET=/testset \
     SEGGPT_OUTPUT=/output
-COPY common.py export_onnx.py model.py torch_model.py ./
+COPY common.py export_onnx.py model.py torch_model.py torch_ref.py ./
 ENTRYPOINT ["nice", "-n", "10", "python"]
 
 FROM exporter AS test
@@ -20,6 +21,6 @@ RUN pip install --no-cache-dir pytest==8.4.2 onnxruntime==1.22.1
 COPY *.py ./
 COPY tests/ ./tests/
 ENV OMP_NUM_THREADS=2
-CMD ["-m", "pytest", "-p", "no:cacheprovider", "--ignore=tests/test_torch_ref.py", "tests"]
+CMD ["-m", "pytest", "-p", "no:cacheprovider", "tests"]
 
 FROM exporter AS final
