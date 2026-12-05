@@ -36,12 +36,14 @@ assert_calls() {
 }
 
 check_success() {
+    local justfile=$1
+    shift
     local args=()
     if [[ $# -gt 0 ]]; then
         args+=(--case "$1")
     fi
     : > "$CPU_ACCEPT_CALLS"
-    if ! just --justfile "$rust_dir/justfile" cpu-accept "$@"; then
+    if ! just --justfile "$justfile" cpu-accept "$@"; then
         printf 'CPU 驗收 recipe 應能執行成功\n' >&2
         exit 1
     fi
@@ -55,8 +57,8 @@ check_success() {
     assert_calls
 }
 
-check_success
-check_success hmbb
+check_success "$rust_dir/justfile"
+check_success "$rust_dir/justfile" hmbb
 
 : > "$CPU_ACCEPT_CALLS"
 if CPU_ACCEPT_FAIL_INFER=1 just --justfile "$rust_dir/justfile" cpu-accept hmbb; then
@@ -65,3 +67,6 @@ if CPU_ACCEPT_FAIL_INFER=1 just --justfile "$rust_dir/justfile" cpu-accept hmbb;
 fi
 sed -i '$d' "$scratch/expected"
 assert_calls
+
+check_success "$checkout/justfile"
+check_success "$checkout/justfile" hmbb
