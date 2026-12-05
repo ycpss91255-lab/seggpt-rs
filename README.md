@@ -60,7 +60,7 @@ On RTX 5070 Ti, Rust CUDA and TensorRT FP32 each reached ≥0.999 pixel agreemen
 
 ## Python backend
 
-The Python inference API remains available under `src/seggpt/api/`. Run its existing container workflow from `docker/` with `just docker build` and `just docker run`. [Python container guide](docker/README.md)
+The Python inference API remains available under `src/seggpt/api/`. Run its existing container workflow from `docker/` with `just docker build` and `just docker run`. This is a non-default path, and #20 will remove the Python inference runtime. [Python container guide](docker/README.md)
 
 ## License
 

@@ -60,7 +60,7 @@ RTX 5070 Ti では Rust の CUDA と TensorRT FP32 の両方で、全 36 ケー�
 
 ## Python バックエンド
 
-Python 推論 API は `src/seggpt/api/` にあります。従来のコンテナ手順は `docker/` で `just docker build` と `just docker run` を実行します。 [Python コンテナガイド](../docker/README.md)
+Python 推論 API は `src/seggpt/api/` にあります。従来のコンテナ手順は `docker/` で `just docker build` と `just docker run` を実行します。 この手順はデフォルトではなく、Python 推論ランタイムは #20 で削除されます。 [Python コンテナガイド](../docker/README.md)
 
 ## ライセンス
 

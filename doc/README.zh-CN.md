@@ -60,7 +60,7 @@ just jetson-build
 
 ## Python 后端
 
-Python 推理 API 保留在 `src/seggpt/api/`。在 `docker/` 下执行 `just docker build` 和 `just docker run`，即可继续使用原有容器流程。 [Python 容器文档](../docker/README.md)
+Python 推理 API 保留在 `src/seggpt/api/`。在 `docker/` 下执行 `just docker build` 和 `just docker run`，即可继续使用原有容器流程。 这是非默认路径，#20 将移除 Python 推理运行环境。 [Python 容器文档](../docker/README.md)
 
 ## 许可证
 
