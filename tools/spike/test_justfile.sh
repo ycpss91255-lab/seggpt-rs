@@ -2,7 +2,23 @@
 set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if ! awk '
+    { instruction = instruction $0 }
+    sub(/\\$/, " ", instruction) { next }
+    {
+        if (instruction ~ /^RUN[[:space:]]+pip install([[:space:]]|$)/ &&
+            tolower(instruction) ~ /[[:space:]"]pillow([[:space:]"<>=!~]|$)/)
+            found = 1
+        instruction = ""
+    }
+    END { exit !found }
+' "$source_dir/Dockerfile"; then
+    echo '斷言失敗：make_testset.py 匯入 PIL，tools/spike/Dockerfile 的 pip 安裝清單須包含 Pillow。' >&2
+    exit 1
+fi
+
 workspace=${SEGGPT_WORKSPACE:-$(cd "$source_dir/../../../.." && pwd)}
+mkdir -p "$workspace/.cache"
 scratch=$(mktemp -d "$workspace/.cache/onnx-just-test.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 
