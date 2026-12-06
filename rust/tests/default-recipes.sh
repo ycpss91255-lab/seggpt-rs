@@ -11,10 +11,11 @@ check() {
     fi
 }
 
-check default-image 'AS http-runtime' "$(awk '/^FROM / { stage=$0 } END { print stage }' rust/Dockerfile)"
-check default-image-command 'CMD ["/models"]' "$(tail -n 1 rust/Dockerfile)"
-check default-build 'docker build -t seggpt-http:local rust' "$(just --dry-run 2>&1 || true)"
-check default-run 'seggpt-http:local /models "$@"' "$(just --dry-run run 2>&1 || true)"
-check run-gpu '--gpus all' "$(just --dry-run run 2>&1 || true)"
-check default-test 'docker run --rm --network none seggpt-i40-test:local' "$(just --dry-run test 2>&1 || true)"
+check default-build 'docker buildx build --load --target runtime' "$(just --dry-run 2>&1 || true)"
+check build-context '--build-context rust_src=./rust' "$(just --dry-run build 2>&1 || true)"
+check run-command 'seggpt-http --ep "$ep" /models "$@"' "$(just --dry-run run instance 2 2>&1 || true)"
+check run-cpu 'ep=cpu' "$(just --dry-run run 2>&1 || true)"
+check run-gpu 'gpu=(--gpus all)' "$(just --dry-run run 2>&1 || true)"
+check test-devel 'devel-test' "$(just --dry-run test 2>&1 || true)"
+check test-runtime 'runtime-test' "$(just --dry-run test 2>&1 || true)"
 exit "$((failures != 0))"
