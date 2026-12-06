@@ -34,4 +34,3 @@
 # managed by template: line endings end (do not remove)
 
 docker/.base/** linguist-vendored
-third_party/** linguist-vendored

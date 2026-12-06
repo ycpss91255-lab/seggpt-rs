@@ -8,8 +8,8 @@ container := 'docker run --rm -v "' + workspace + ':/ws" --device /dev/dxg -v /u
 runner := "/ws/.cache/issue36-target/release/seggpt_rs"
 
 api_checkout := parent_directory(rust_dir)
-api_flags := ' -e SEGGPT_WORKSPACE=/ws -e PYTHONDONTWRITEBYTECODE=1 -e CARGO_HOME=/ws/.cache/issue36-cargo -e RUSTUP_HOME=/ws/.cache/rustup -e CARGO_TARGET_DIR=/ws/.cache/i39-target -e OMP_NUM_THREADS=4 -e SEGGPT_PRECISION=fp32 -e "PYTHONPATH=' + api_checkout + '/src:' + api_checkout + '/tools/onnx_export:' + api_checkout + '/tools/i39_golden"'
-api_docker := 'docker run --rm -v "' + workspace + ':/ws" -w "' + api_checkout + '"' + api_flags
+api_flags := ' -e SEGGPT_WORKSPACE=/ws -e PYTHONDONTWRITEBYTECODE=1 -e CARGO_HOME=/ws/.cache/issue36-cargo -e RUSTUP_HOME=/ws/.cache/rustup -e CARGO_TARGET_DIR=/ws/.cache/i39-target -e CARGO_BUILD_JOBS=4 -e OMP_NUM_THREADS=4'
+api_docker := 'nice -n 10 docker run --cpus=4 --rm -v "' + workspace + ':/ws" -w "' + api_checkout + '"' + api_flags
 api_cpu := api_docker + ' seggpt-rust-spike:local'
 api_gpu := api_docker + ' --device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro -e LD_LIBRARY_PATH=/usr/lib/wsl/lib seggpt-rust-spike:local'
 api_cargo := 'cargo +1.92.0 test --manifest-path rust/seggpt_rs/Cargo.toml --locked'
@@ -42,6 +42,9 @@ sweep ep n="": build
 compare:
     {{container}} python ../../tools/rust_compare/compare.py
 
+bench: build
+    bash "{{source_directory()}}/bench.sh" "{{workspace}}" "{{source_directory()}}"
+
 # 比對 #35 案例、PyTorch FP32 golden 與既有 CUDA FP32 結果。
 cpu-accept case="":
     docker build --target runtime -t seggpt-i24-cpu:local "{{source_directory()}}"
@@ -52,27 +55,20 @@ cpu-accept case="":
         docker run --rm --network none -v "{{workspace}}:/ws" -e PYTHONDONTWRITEBYTECODE=1 \
         seggpt-rust-spike:local python "{{api_checkout}}/tools/rust_compare/compare.py" --cpu "${args[@]}"
 
-bench onnx_checkout: build
-    bash "{{source_directory()}}/bench.sh" "{{workspace}}" "{{source_directory()}}" "$1"
-
 _cache:
     mkdir -p "{{workspace}}/.cache/cargo-registry" "{{workspace}}/.cache/issue36-cargo"
     ln -sfn ../cargo-registry "{{workspace}}/.cache/issue36-cargo/registry"
 
 test-api: _cache
     bash "{{source_directory()}}/tests/api-model.sh"
-    {{api_cpu}} python -m unittest discover -s tools/i39_golden
-    {{api_cpu}} python tools/i39_golden/golden.py --fixture /ws/.cache/i39-api.json
-    cmp "{{workspace}}/.cache/i39-api.json" "{{source_directory()}}/seggpt_rs/tests/fixtures/api.json"
     {{api_cpu}} {{api_cargo}}
     {{api_cpu}} {{api_cargo}} --test preproc -- --ignored
 
 api-model mode n:
-    {{api_cpu}} python tools/i39_golden/golden.py --model {{mode}} --n {{n}}
-
-api-reference:
-    nvidia-smi
-    {{api_gpu}} python tools/i39_golden/golden.py --reference
+    nice -n 10 docker run --cpus=4 --rm --network none -v "{{workspace}}:/ws" \
+        -e SEGGPT_WORKSPACE=/ws -e SEGGPT_CHECKPOINT=/ws/model/seggpt_vit_large.pth \
+        -e SEGGPT_OUTPUT=/ws/output -e SEGGPT_MODEL_CONFIG="{{api_checkout}}/model/seggpt_vit_large.yaml" \
+        seggpt-onnx-export:local "{{api_checkout}}/tools/i39_golden/golden.py" --model {{mode}} --n {{n}}
 
 test-api-gpu: _cache
     nvidia-smi

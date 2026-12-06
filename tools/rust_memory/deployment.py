@@ -1,4 +1,4 @@
-"""以 #44 的原始 statm 取樣重測 Python 與選定的 Rust 設定。"""
+"""以 #44 的 statm 取樣重測選定的 Rust 設定。"""
 
 import argparse
 import json
@@ -27,17 +27,14 @@ def main():
     root = "/ws/data/testset"
     target = f"{root}/{inputs['target']}"
     refs = tuple(f"{root}/{ref[key]}" for ref in inputs["refs"] for key in ("image", "mask"))
-    python_image = "seggpt-i54-python-reference:local"
     plans = {
-        "python": (python_image, case),
         "rust-cuda": (args.cuda_image, "--measure", "/ws/output/i39/models"),
         "rust-tensorrt-prebuilt": (
             "-e", "NVIDIA_TF32_OVERRIDE=0", args.trt_image,
             "--measure", "--tensorrt-context", args.trt_model_dir,
         ),
     }
-    images = {"python": python_image, "rust-cuda": args.cuda_image,
-              "rust-tensorrt-prebuilt": args.trt_image}
+    images = {"rust-cuda": args.cuda_image, "rust-tensorrt-prebuilt": args.trt_image}
     metadata = {}
     for mode, image in images.items():
         detail = json.loads(output(["docker", "image", "inspect", image]))[0]
@@ -48,10 +45,9 @@ def main():
         for mode, command in plans.items():
             (out / f"{mode}-{sample}-preflight.txt").write_text(check_gpu() + "\n")
             print(f"{mode} {sample + 1}/{args.samples}", flush=True)
-            if mode != "python":
-                mask = out / f"{mode}-{sample}.png"
-                command = (*command, target, f"/ws/{mask.relative_to(workspace)}", *refs)
-            result = run(out, workspace, mode, sample, command)
+            mask = out / f"{mode}-{sample}.png"
+            arguments = (*command, target, f"/ws/{mask.relative_to(workspace)}", *refs)
+            result = run(out, workspace, mode, sample, arguments)
             results.append({"mode": mode, "sample": sample, **result})
             (out / "runtime.json").write_text(json.dumps(results, indent=2) + "\n")
     if any("error" in result for result in results):

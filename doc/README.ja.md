@@ -17,10 +17,13 @@ export SEGGPT_WORKSPACE=/path/to/workspace
 入力を生成する場合は、作業ディレクトリ内の `model/` に `seggpt_vit_large.pth` を、`data/davis/` に `DAVIS-2017-trainval-480p.zip` を置き、リポジトリのルートで次のコマンドを実行します。
 
 ```bash
+just onnx-export-image
 just --justfile tools/spike/justfile onnx-build-image
 just --justfile rust/justfile api-model instance 2
 just --justfile tools/spike/justfile onnx-testset
 ```
+
+[ONNX エクスポートと FP32 golden](onnx-export.md)
 
 x86-64 イメージをビルドし、CPU テストを実行してから、HTTP サービスを起動します。
 
@@ -45,6 +48,8 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 レスポンスは `http-mask.json` に保存されます。モデルの引数を省略すると、`just run` は `instance_n1.onnx` を読み込みます。リクエストの項目、TensorRT EP context の起動方法、CLI とのピクセル単位の比較は HTTP API ガイドを参照してください。 [HTTP API](rust-http.md)
 
+base が管理する `docker/` イメージでも SegGPT の HTTP サービスを実行できます。 [Docker イメージガイド（繁体字中国語）](../docker/README.md)
+
 ## CPU モード
 
 `seggpt-infer` と `seggpt-http` の `--ep cpu` は、GPU を使わない受け入れテスト用です。Ryzen 9 5950X で参照画像とマスクを 1 組使用した場合、推論だけで画像 1 枚あたり約 4.5 秒かかるため、デプロイには適していません。テストの実行前に、評価データと PyTorch FP32 の参照結果を用意してください。[CPU の設定と測定結果](rust-cpu.md)
@@ -65,10 +70,6 @@ just jetson-build
 ## 精度と性能
 
 RTX 5070 Ti では Rust の CUDA と TensorRT FP32 の両方で、全 36 ケースのマスクが PyTorch FP32 とのピクセル一致率 ≥0.999 を達成しました。参照 2 組のデスクトップ sweep では、処理全体の中央値は CUDA で 239.03 ms、ビルド済み TensorRT で 204.76 ms でした。Orin の精度と処理時間は Jetson ガイドを参照してください。 [デスクトップの測定結果](rust-spike-report.md) · [実行イメージの測定結果](rust-runtime.md)
-
-## Python バックエンド
-
-Python 推論 API は `src/seggpt/api/` にあります。従来のコンテナ手順は `docker/` で `just docker build` と `just docker run` を実行します。 この手順はデフォルトではなく、Python 推論ランタイムは #20 で削除されます。 [Python コンテナガイド](../docker/README.md)
 
 ## ライセンス
 

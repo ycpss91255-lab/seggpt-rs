@@ -89,8 +89,10 @@ def load_result(variant, case_id):
         required = {"end_to_end_ms"}
         if variant.startswith("rust-"):
             required.add("session_ms")
+        # The standalone FP32 generator records one end-to-end measurement.
+        sample_counts = (1, 10) if variant == BASE and not ROUNDS and samples.keys() == required else (10,)
         if not required <= samples.keys() or (timing and timing.keys() != samples.keys()) or any(
-            len(values) != 10 or not np.isfinite(values).all() or min(values) <= 0
+            len(values) not in sample_counts or not np.isfinite(values).all() or min(values) <= 0
             for values in samples.values()
         ):
             raise ValueError(f"{path} 的計時樣本無效")

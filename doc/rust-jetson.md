@@ -115,7 +115,7 @@ Level 2 的 N=2 engine 為 1,526,269,892 bytes，六案遮罩皆與桌機 FP32 �
 bash rust/jetson/matrix.sh AB
 ```
 
-須先準備前述 Rust 容器、`jetson-build` 及 `jetson-measure` 的 worker，以及能執行 `tools/onnx_export/torch_ref.py` 的 L4T PyTorch 映像。PyTorch 映像以 `dustynv/l4t-pytorch:r36.4.0` 為基底，容器內另裝 NumPy 1.x、timm 0.9.7、fairscale 0.4.13、fvcore、yacs 0.1.8 與 PyYAML。權重放在 `models/seggpt_vit_large.pth`。必要時可設定 `SEGGPT_JETSON_IMAGE` 和 `SEGGPT_JETSON_TORCH_IMAGE`。
+須先準備前述 Rust 容器、`jetson-build`、`jetson-measure` worker，以及 `data/torch-fp32` 下的 golden。可在桌機依 [ONNX 匯出流程](onnx-export.md) 產生並複製 golden。Jetson 的更新流程待實機驗證。
 
 結果位於 `output/jetson-matrix/<UTC 時間>/<A 或 B>/<後端>/n<N>/`。每組記錄前後的 jtop 與 nvpmodel 快照、500 ms tegrastats、冷啟動及 RSS、逐案一致率和延遲。B 的切換由監督者處理。程式寫出 `cache/clocks/request-on` 後等待新的 `ack-on`，並驗證 MAXN、jetson_clocks 開啟和風扇全速。測試結束或程式收到中止訊號時寫出 `request-off`、等待 `ack-off`，再唯讀確認還原到 A。每個 B 結果目錄保存兩份 ack。
 
@@ -150,7 +150,7 @@ NVIDIA 說明 Tegra 的 GPU 與 CPU 共用 DRAM，`cudaMemGetInfo()` 是當下�
 
 CPU、GPU、SOC0–2 與 TJ 記錄起始可觀測值及推論區間平均與最高值，GPU 溫度可由 jtop 補齊；CV0–2 若 DLA 未上線，標為 offline。CPU、GPU、EMC 時脈與風扇 PWM／rpm 由 jtop 取樣，實際間隔依原始時戳，Linux thermal cooling states 保留原始樣本。節流欄表示是否觀測到 thermal throttle alert，取樣缺失時保留未知。RSS 與系統可用 RAM 分別呈現，Orin GPU 與 CPU 共用實體 DRAM。
 
-下列指令在已還原的 Orin 使用 GPU 互斥鎖，依序跑 A、B。每個條件用 Rust CUDA、Rust TensorRT 和 PyTorch FP32 各持續約 600 秒，固定 bike-packing N=1 並保留同一個 session。比較首尾各 120 秒的延遲、溫度及時脈。持續負載前取 20 秒板上閒置功耗，環境快照、原始採樣與部署彙整放在同一目錄。
+下列指令在已還原的 Orin 使用 GPU 互斥鎖，依序跑 A、B。每個條件用 Rust CUDA 與 Rust TensorRT 各持續約 600 秒，固定 bike-packing N=1 並保留同一個 session。比較首尾各 120 秒的延遲、溫度及時脈。持續負載前取 20 秒板上閒置功耗，環境快照、原始採樣與部署彙整放在同一目錄。
 
 ```sh
 bash rust/jetson/matrix.sh AB sustain 600

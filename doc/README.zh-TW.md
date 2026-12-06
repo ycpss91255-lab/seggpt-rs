@@ -17,10 +17,13 @@ export SEGGPT_WORKSPACE=/path/to/workspace
 若需產生這些檔案，將 `seggpt_vit_large.pth` 放在工作區的 `model/`，並將 `DAVIS-2017-trainval-480p.zip` 放在 `data/davis/`，再從 repo 根目錄執行下列指令。
 
 ```bash
+just onnx-export-image
 just --justfile tools/spike/justfile onnx-build-image
 just --justfile rust/justfile api-model instance 2
 just --justfile tools/spike/justfile onnx-testset
 ```
+
+[ONNX 匯出與 FP32 golden](onnx-export.md)
 
 建置 x86-64 映像、執行 CPU 測試，再啟動 HTTP 服務。
 
@@ -45,6 +48,8 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 回應會寫入 `http-mask.json`。未指定模型組合時，`just run` 預設載入 `instance_n1.onnx`。HTTP API 文件包含請求欄位、TensorRT EP context 啟動方式和 CLI 逐像素比對。 [HTTP API](rust-http.md)
 
+base 管理的 `docker/` 映像也提供 SegGPT HTTP 服務。 [base Docker 映像指南](../docker/README.md)
+
 ## CPU 模式
 
 `seggpt-infer` 和 `seggpt-http` 可用 `--ep cpu` 進行無 GPU 驗收。在 Ryzen 9 5950X 上，使用一組參考圖與遮罩時，純推論每張約需 4.5 秒，不適合部署。執行驗收前，請先準備測試資料及 PyTorch FP32 golden 結果。[CPU 設定與實測](rust-cpu.md)
@@ -65,10 +70,6 @@ just jetson-build
 ## 精度與效能
 
 在 RTX 5070 Ti 上，Rust CUDA 與 TensorRT FP32 對 PyTorch FP32 的遮罩像素一致率均有 36/36 案達到 ≥0.999。桌機雙參考 sweep 的端到端中位數為 CUDA 239.03 ms、預建 TensorRT 204.76 ms。Orin 的精度與延遲另見 Jetson 文件。 [桌機量測報告](rust-spike-report.md) · [執行映像量測](rust-runtime.md)
-
-## Python 後端
-
-Python 推論 API 保留在 `src/seggpt/api/`。可在 `docker/` 下執行 `just docker build` 與 `just docker run`，沿用原本的容器流程。 這是非預設路徑，#20 將移除 Python 推論執行環境。 [Python 容器文件](../docker/README.md)
 
 ## 授權
 

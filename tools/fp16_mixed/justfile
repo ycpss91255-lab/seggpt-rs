@@ -16,7 +16,7 @@ checkout := "/ws/" + shell('realpath --relative-to="$1" "$2"', workspace, repo)
 image := "seggpt-rust-spike:local"
 cache := "/ws/.cache/fp16-mixed"
 out := "/ws/output/fp16-mixed"
-container := 'docker run --rm -v "' + workspace + ':/ws" -w "' + checkout + '" -e SEGGPT_WORKSPACE=/ws -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=src:tools/onnx_export -e PIP_NO_CACHE_DIR=1'
+container := 'docker run --rm -v "' + workspace + ':/ws" -w "' + checkout + '" -e SEGGPT_WORKSPACE=/ws -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=tools/onnx_export -e PIP_NO_CACHE_DIR=1'
 gpu := "--device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro -e LD_LIBRARY_PATH=/usr/lib/wsl/lib"
 trt := "-e SEGGPT_TRT10_LIB_DIR=" + env_var_or_default("SEGGPT_TRT10_LIB_DIR", "/ws/.cache/trt10/tensorrt_libs")
 cargo := '-w "' + checkout + '/rust/seggpt_rs" ' + "-e CARGO_HOME=/ws/.cache/issue36-cargo -e CARGO_TARGET_DIR=" + cache + "/target -e RUSTUP_HOME=/ws/.cache/rustup"
@@ -35,11 +35,6 @@ bindings: _cache
 
 build: _cache
     {{container}} {{cargo}} {{image}} cargo build --locked --release
-
-torch *args: _cache
-    mkdir -p "{{workspace}}/output/fp16-mixed/torch-autocast"
-    if [[ -z "${1:-}" ]]; then nvidia-smi | tee "{{workspace}}/output/fp16-mixed/torch-autocast/nvidia-smi.log"; else nvidia-smi | tee "{{workspace}}/output/fp16-mixed/torch-autocast/nvidia-smi-trace.log"; fi
-    {{container}} {{gpu}} -e SEGGPT_PRECISION=fp32 {{image}} python {{tools}}/torch_autocast.py "$@" 2>&1 | tee "{{workspace}}/output/fp16-mixed/torch${1:-}.log"
 
 trt config: _cache
     [[ "$1" =~ ^[a-z0-9-]+$ ]]

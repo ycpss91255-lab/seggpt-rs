@@ -27,25 +27,16 @@ jobs:
       # 視為同 repo 可信來源，build job 才不會被 fork guard 略過（base#1587）。
       merge_group_same_repo: 'true'
       context_path: docker
-      # The runtime stage is intentionally TODO until Layer 3 (FastAPI
-      # server) lands; the Dockerfile only declares sys / base / devel
-      # / test for now. Disable runtime build so CI does not try to
-      # resolve a missing `runtime` target. Flip back to default (true)
-      # in the same PR that uncomments the runtime stage.
-      build_runtime: false
-      # Mirror docker/setup.toml [[additional_contexts]] repo_root = ".."
-      # for CI. Note the asymmetric form (`.` here vs `..` in setup.toml):
-      # build-worker resolves paths relative to the repo root (actions/checkout
-      # working dir), not to context_path; compose resolves relative to
-      # compose.yaml, which lives inside docker/. Same destination, different
-      # base. Without this the Dockerfile's `COPY --from=repo_root` lines fail
-      # with "no source for 'repo_root'" in CI even though local just docker build
-      # works (compose path). See base@v0.16.1 / base#207.
+      platforms: linux/amd64
+      build_runtime: true
+      # CI paths are relative to the checkout root. Compose uses ../rust.
       build_contexts: |
-        repo_root=.
+        rust_src=./rust
+      build_args: |
+        CARGO_BUILD_JOBS=4
 
   call-release:
-    needs: call-docker-build
+    needs: [call-docker-build, rust, rust-runtime-image, onnx-export]
     if: startsWith(github.ref, 'refs/tags/')
     uses: ycpss91255-lab/base/.github/workflows/release-worker.yaml@v0.43.0-rc9
     with:
@@ -83,6 +74,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: 檢查 base subtree、Rust 映像契約與 CI 設定
+        run: |
+          bash test/base_docker.sh
+          bash test/base_runtime.sh
+          bash test/base_ci.sh
       - uses: extractions/setup-just@v4
         with:
           just-version: '1.59.0'
@@ -103,11 +99,29 @@ jobs:
           startup=$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' seggpt-http:local)
           test "$startup" = '["seggpt-http"] ["/models"]'
 
+  onnx-export:
+    name: ONNX exporter checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: '1.59.0'
+      - run: bash tools/onnx_export/tests/recipes.sh
+      - run: bash tools/spike/test_justfile.sh
+        env:
+          SEGGPT_WORKSPACE: ${{ github.workspace }}
+      - run: nice -n 10 docker build --target test -t seggpt-onnx-export:test tools/onnx_export
+      - run: nice -n 10 docker run --cpus=4 --rm --network none seggpt-onnx-export:test
+
   ci-rollup:
     # merge queue 唯一的必要 check：needs 的 job 必須全部 success。
     name: ci-rollup
     if: always()
-    needs: [call-docker-build, rust, rust-runtime-image]
+    needs: [call-docker-build, rust, rust-runtime-image, onnx-export]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

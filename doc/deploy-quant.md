@@ -25,7 +25,7 @@
 | ORT ／ CUDA 與 cuDNN ／ TensorRT | 見 Conda 層 | CUDA 與 cuDNN 在 wheel 層 | 314 MB ／ 2.16 GB ／ 1.21 GB |
 | 入口、模型設定與程式碼 | <1 MB | 各層見 JSONL | 1 MB（執行檔） |
 
-圖層大小與 Docker 本機占用是不同欄位。盤點指令為 `just deploy-quant-inventory` 與 `bash tools/deploy_quant/inventory.sh python-slim`。對應產物為 `output/i44/*-image.json`、`*-layers.jsonl`、`python-slim-image-list.txt`、`pip-list.json`、`python-slim-pip-list.json`、`cargo-tree.txt` 和 `*-native-versions.txt`。
+圖層大小與 Docker 本機占用是不同欄位。現行 Rust 盤點使用 `just deploy-quant-inventory`。對應產物為 `output/i44/*-image.json`、`*-layers.jsonl`、`python-slim-image-list.txt`、`pip-list.json`、`python-slim-pip-list.json`、`cargo-tree.txt` 和 `*-native-versions.txt`。
 
 ## 已知漏洞
 
@@ -36,7 +36,7 @@
 
 PyPI 無快照版本及分級。精簡映像的 pip-audit 跳過 CUDA 版 torch 與 torchvision，Trivy 則在可辨識的 Python 套件中回報 5 筆 torch 命中。RustSec 掃描 46 筆 lockfile 依賴，涵蓋此目標的 25 個 normal 依賴，另有 `pin-project-lite 0.2.18` yanked 警告。上游 Conda 的語言掃描含套件管理工具，Trivy OS 結果也受 `linux-libc-dev` 主導，並未掃描 WSL 核心或掛載驅動。手動複製的 ORT、CUDA、cuDNN 和 TensorRT 原生函式庫缺少部分可辨識套件資料。結果隨掃描時間、映像與資料庫而變動。
 
-三個掃描共用同一資料庫快照。精簡 Python 的 Trivy 資料庫資訊為 `UpdatedAt: 2026-12-02 19:16:36.921442005 +0000 UTC`。指令為 `just deploy-quant-audit`、`bash tools/deploy_quant/audit.sh python-slim` 與 `bash tools/deploy_quant/scan-images.sh python-slim`。產物位於 `output/i44/` 的 `*-audit.json`、`*audit-date.txt`、`trivy-*.json`、`trivy-*-image.txt` 與版本檔。
+三個掃描共用同一資料庫快照。精簡 Python 的 Trivy 資料庫資訊為 `UpdatedAt: 2026-12-02 19:16:36.921442005 +0000 UTC`。Rust 重測使用 `just deploy-quant-audit` 和 `bash tools/deploy_quant/scan-images.sh rust`。產物位於 `output/i44/` 的 `*-audit.json`、`*audit-date.txt`、`trivy-*.json`、`trivy-*-image.txt` 與版本檔。
 
 ## 模型載入
 
@@ -71,7 +71,7 @@ ORT 的 session 和 operator、CUDA 與 cuDNN kernels、TensorRT parser/builder/
 
 上游 Conda 與 Rust 使用原樣本，精簡 Python 於另一時段依相同案例、掛載、FP32、計時與取樣規則量測。原量測 preflight 為 1,874 MiB、GPU-Util 3%。全卡採樣包含其他程序與桌面用量，背景用量可能在輪內變化。精簡基線等待期間連續三次確認 `docker ps` 無 #48 或 Rust spike 量測容器，`nvidia-smi` 無可見 compute 程序，啟動前的量測入口再次檢查。
 
-指令為 `just deploy-quant-runtime` 與 `just deploy-quant-runtime-slim`。產物為 `output/i44/runtime.json`、`runtime-python-slim.json`、`docker-preflight-python-slim.txt`、`gpu-preflight-python-slim.txt`、`gpu-wait-python-slim.log` 與各模式日誌。
+Rust 重測使用 `just deploy-quant-runtime`。本表的精簡 Python 數據取自歷史量測。產物為 `output/i44/runtime.json`、`runtime-python-slim.json`、`docker-preflight-python-slim.txt`、`gpu-preflight-python-slim.txt`、`gpu-wait-python-slim.log` 與各模式日誌。
 
 ## 重現
 
@@ -80,17 +80,12 @@ ORT 的 session 和 operator、CUDA 與 cuDNN kernels、TensorRT parser/builder/
 ```sh
 just deploy-quant-test
 just deploy-quant-build-rust
-just deploy-quant-image python
-just deploy-quant-image python-slim
 just deploy-quant-image rust
 just deploy-quant-inventory
-bash tools/deploy_quant/inventory.sh python-slim
 just deploy-quant-audit
-bash tools/deploy_quant/audit.sh python-slim
-bash tools/deploy_quant/scan-images.sh python-slim
+just onnx-export-image
 just deploy-quant-load
 just deploy-quant-runtime
-just deploy-quant-runtime-slim
 just deploy-quant-report
 ```
 

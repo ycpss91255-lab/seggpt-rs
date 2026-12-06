@@ -17,10 +17,13 @@ export SEGGPT_WORKSPACE=/path/to/workspace
 If you need to generate those inputs, put `seggpt_vit_large.pth` in `model/` and `DAVIS-2017-trainval-480p.zip` in `data/davis/` under that workspace, then run the following from the repository root.
 
 ```bash
+just onnx-export-image
 just --justfile tools/spike/justfile onnx-build-image
 just --justfile rust/justfile api-model instance 2
 just --justfile tools/spike/justfile onnx-testset
 ```
+
+[ONNX export and FP32 golden](doc/onnx-export.md)
 
 Build the x86-64 image, run the CPU tests, then start the HTTP service.
 
@@ -45,6 +48,8 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 The response is saved to `http-mask.json`. With no model arguments, `just run` loads `instance_n1.onnx`. For request fields, TensorRT EP context startup, and CLI pixel comparison, see the HTTP API guide. [HTTP API](doc/rust-http.md)
 
+The base-managed `docker/` image also serves SegGPT over HTTP. [Base-managed Docker image guide (Traditional Chinese)](docker/README.md)
+
 ## CPU mode
 
 Use `--ep cpu` with `seggpt-infer` or `seggpt-http` for acceptance testing without a GPU. On a Ryzen 9 5950X, inference with one reference pair took about 4.5 seconds per image, making this mode unsuitable for deployment. Prepare the evaluation data and PyTorch FP32 golden results before running the acceptance check. [CPU setup and measurements](doc/rust-cpu.md)
@@ -65,10 +70,6 @@ just jetson-build
 ## Accuracy and performance
 
 On RTX 5070 Ti, Rust CUDA and TensorRT FP32 each reached ≥0.999 pixel agreement with PyTorch FP32 on 36/36 cases. The two-reference desktop sweep had median end-to-end times of 239.03 ms for CUDA and 204.76 ms for prebuilt TensorRT. The Jetson guide reports Orin accuracy and latency separately. [Desktop benchmark report](doc/rust-spike-report.md) · [Runtime image measurements](doc/rust-runtime.md)
-
-## Python backend
-
-The Python inference API remains available under `src/seggpt/api/`. Run its existing container workflow from `docker/` with `just docker build` and `just docker run`. This is a non-default path, and #20 will remove the Python inference runtime. [Python container guide](docker/README.md)
 
 ## License
 

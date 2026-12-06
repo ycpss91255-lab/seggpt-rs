@@ -43,6 +43,18 @@ class CompareTest(unittest.TestCase):
             {"p10_ms": 5.0, "median_ms": 25.0, "p90_ms": 45.0},
         )
 
+    def test_standalone_fp32_golden_accepts_one_end_to_end_sample(self):
+        with self.scratch_directory() as directory:
+            root = Path(directory)
+            case = root / "torch-fp32" / "sample"
+            case.mkdir(parents=True)
+            timing = {"end_to_end_ms": [1.5]}
+            (case / "latency.json").write_text(json.dumps(timing))
+            np.zeros((3, 448, 448), dtype="<f4").tofile(case / "pred.f32")
+            with patch.object(compare, "ROUNDS", ()), patch.object(compare, "OUTPUT", root), \
+                    patch.object(compare, "read_image", return_value=np.zeros((1, 1))):
+                self.assertEqual(compare.load_result("torch-fp32", "sample")[2], timing)
+
     def test_interleaved_report_reads_first_round_accuracy_and_all_timings(self):
         with self.scratch_directory() as directory:
             root = Path(directory)

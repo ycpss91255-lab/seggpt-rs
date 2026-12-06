@@ -125,7 +125,7 @@ N=2 硬體回歸測試逐案例要求遮罩一致率 ≥ 0.999。舊強型別 FP
 
 ## 重現
 
-先備妥 #35 的 `data/testset`、`output/onnx/seggpt_n{1,2}.onnx`、`output/torch-fp32`、模型權重、`seggpt-rust-spike:local` 及 TensorRT 10.16.1.11 動態函式庫。從 repo 根目錄執行以下命令。預設從 checkout 往上尋找測試集，也可設定 `SEGGPT_WORKSPACE`。若 TensorRT 函式庫目錄與 recipe 預設不同，設定 `SEGGPT_TRT10_LIB_DIR` 為容器內含 `libnvinfer.so.10` 的路徑。
+先備妥 #35 的 `data/testset`、`output/onnx/seggpt_n{1,2}.onnx`、`output/torch-fp32`、`seggpt-rust-spike:local` 及 TensorRT 10.16.1.11 動態函式庫。從 repo 根目錄執行以下命令。預設從 checkout 往上尋找測試集，也可設定 `SEGGPT_WORKSPACE`。若 TensorRT 函式庫目錄與 recipe 預設不同，設定 `SEGGPT_TRT10_LIB_DIR` 為容器內含 `libnvinfer.so.10` 的路徑。
 
 ```bash
 j() { just --justfile tools/fp16_mixed/justfile "$@"; }
@@ -142,8 +142,6 @@ j trt autocast
 j trt attention-fp32
 j trt decoder-fp32
 j trt last4-fp32
-j torch
-j torch --trace
 j summary torch-autocast tensorrt tensorrt-fp16 tensorrt-fp16-layernorm strong-fp32 autocast attention-fp32 decoder-fp32 last4-fp32 early-mlp-fp16
 j diagnose
 j audit tensorrt tensorrt-fp16 tensorrt-fp16-layernorm strong-fp32 autocast attention-fp32 decoder-fp32 last4-fp32 early-mlp-fp16
