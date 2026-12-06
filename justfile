@@ -1,19 +1,31 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 tools := "tools/deploy_quant"
-http_image := "seggpt-http:local"
+http_image := env_var_or_default("SEGGPT_HTTP_IMAGE", "seggpt-http:local")
+http_build_context := "--build-context rust_src=./rust"
 onnx_export_image := "seggpt-onnx-export:local"
 
+[positional-arguments]
 build *flags:
-    docker build -t {{http_image}} rust {{flags}}
+    docker buildx build --load --target runtime -t "{{http_image}}" {{http_build_context}} "$@" docker
 
 [positional-arguments]
 run *models:
     model_dir=$(realpath -e -- "${MODEL_DIR:-models}"); \
-        docker run --rm --gpus all -p 127.0.0.1:8888:8888 \
-            --mount "type=bind,src=$model_dir,dst=/models,readonly" {{http_image}} /models "$@"
+        gpu=(); ep=cpu; \
+        case "${SEGGPT_HTTP_EP:-cpu}" in \
+            cpu) ;; \
+            cuda) ep=cuda; gpu=(--gpus all) ;; \
+            *) echo "SEGGPT_HTTP_EP 必須是 cpu 或 cuda" >&2; exit 2 ;; \
+        esac; \
+        docker run --rm "${gpu[@]}" -p 127.0.0.1:8888:8888 \
+            --mount "type=bind,src=$model_dir,dst=/models,readonly" "{{http_image}}" \
+            seggpt-http --ep "$ep" /models "$@"
 
-test: rust-runtime-test
+[positional-arguments]
+test *flags:
+    docker buildx build --target devel-test --output type=cacheonly {{http_build_context}} "$@" docker
+    docker buildx build --target runtime-test --output type=cacheonly {{http_build_context}} "$@" docker
 
 onnx-export-image:
     nice -n 10 docker build -t {{onnx_export_image}} tools/onnx_export

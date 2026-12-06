@@ -8,7 +8,7 @@ SegGPT segments a target image using one or more reference images and their mask
 
 ## Quick Start
 
-On Linux x86-64, install Docker with NVIDIA GPU container support, `just`, and `curl`. In a checkout of this repository, set `SEGGPT_WORKSPACE` to a workspace containing the checkout, `output/i39/models/instance_n2.onnx`, and the hmbb PNGs in `data/testset`. The example uses two reference pairs.
+On Linux x86-64, install Docker with Buildx, `just`, and `curl`. The quick start uses CPU. In a checkout of this repository, set `SEGGPT_WORKSPACE` to a workspace containing the checkout, `output/i39/models/instance_n2.onnx`, and the hmbb PNGs in `data/testset`. The example uses two reference pairs.
 
 ```bash
 export SEGGPT_WORKSPACE=/path/to/workspace
@@ -48,7 +48,7 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 The response is saved to `http-mask.json`. With no model arguments, `just run` loads `instance_n1.onnx`. For request fields, TensorRT EP context startup, and CLI pixel comparison, see the HTTP API guide. [HTTP API](doc/rust-http.md)
 
-The base-managed `docker/` image also serves SegGPT over HTTP. [Base-managed Docker image guide (Traditional Chinese)](docker/README.md)
+`docker/` defines the SegGPT HTTP image. `just run` passes `--ep cpu` by default. Set `SEGGPT_HTTP_EP=cuda` to use CUDA on a host with NVIDIA container support. [Base-managed Docker image guide (Traditional Chinese)](docker/README.md)
 
 ## CPU mode
 
@@ -60,7 +60,7 @@ just cpu-accept
 
 ## Jetson AGX Orin
 
-On JetPack 6 aarch64, place the checkout and models in the workspace described in the Jetson guide, then build the L4T container and Rust binaries. See the guide and issue for CUDA and TensorRT inference steps and measurements. [Jetson guide](doc/rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
+Jetson uses the dedicated L4T image in `rust/jetson/`, independent of the HTTP image in `docker/`. On JetPack 6 aarch64, place the checkout and models in the workspace described in the Jetson guide, then build the L4T container and Rust binaries. See the guide and issue for CUDA and TensorRT inference steps and measurements. [Jetson guide](doc/rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
 ```bash
 just jetson-image

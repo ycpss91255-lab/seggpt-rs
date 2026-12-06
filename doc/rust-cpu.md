@@ -2,7 +2,7 @@
 
 使用 `--ep cpu` 在沒有 GPU 裝置的環境執行推論，或重現與 PyTorch FP32 golden 的比對。CLI 與 HTTP 服務讀取一般 FP32 ONNX 模型，模型檔名仍依模式和 prompt 數使用 `instance_nN.onnx` 或 `semantic_nN.onnx`。CPU 推論使用主機記憶體，HTTP 回傳的 `gpu_mem_mb` 為 0。預建 TensorRT context 需要 GPU，與 `--ep cpu` 互斥。
 
-既有 runtime 與 http-runtime 映像動態載入 ONNX Runtime GPU 1.31.1 的 `libonnxruntime.so`。CPU 路徑直接用 ORT 內建的 CPU EP，無需註冊 CUDA 或 TensorRT，也無需把 GPU 裝置或驅動程式掛進容器。部署延遲取決於 CPU、prompt 數及可用的記憶體。
+`docker/` 的 HTTP 映像與 `rust/Dockerfile` 的 CLI 映像動態載入 ONNX Runtime GPU 1.31.1 的 `libonnxruntime.so`。CPU 路徑直接用 ORT 內建的 CPU EP，無需註冊 CUDA 或 TensorRT，也無需把 GPU 裝置或驅動程式掛進容器。部署延遲取決於 CPU、prompt 數及可用的記憶體。
 
 另以空的 tmpfs 覆蓋容器的 `/opt/seggpt/cuda` 與 `/opt/seggpt/trt`，將動態庫搜尋路徑限於 `/opt/seggpt/ort`。`--ep cpu` 仍可輸出 PNG。以同一環境執行 `--ep cuda` 時，ORT 在載入 CUDA EP 時回報 `libcublasLt.so.13: cannot open shared object file`。
 
@@ -11,15 +11,16 @@
 讓 `MODEL_DIR` 指向含有 `instance_n2.onnx` 的模型目錄，`TESTSET` 指向下列 hmbb PNG 所在目錄，`OUTPUT` 指向可寫的輸出目錄。
 
 ```bash
-docker build --target http-runtime -t seggpt-http:local rust
+just build
+just rust-runtime-image
 
-docker run --rm --network none --entrypoint seggpt-infer \
+docker run --rm --network none \
   -v "$MODEL_DIR:/models:ro" -v "$TESTSET:/case:ro" -v "$OUTPUT:/output" \
-  seggpt-http:local --ep cpu /models /case/hmbb_3.png /output/cpu-mask.png \
+  seggpt-i40-runtime:local --ep cpu /models /case/hmbb_3.png /output/cpu-mask.png \
   /case/hmbb_1.png /case/hmbb_1_mask.png /case/hmbb_2.png /case/hmbb_2_mask.png
 
 docker run -d --rm --name seggpt-http-cpu -p 127.0.0.1:8888:8888 \
-  -v "$MODEL_DIR:/models:ro" seggpt-http:local --ep cpu /models instance 2
+  -v "$MODEL_DIR:/models:ro" seggpt-http:local seggpt-http --ep cpu /models instance 2
 
 # 模型載入完成後，健康檢查會回應 HTTP 200。
 curl --fail http://127.0.0.1:8888/healthz
