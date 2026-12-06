@@ -23,6 +23,8 @@ jobs:
     uses: ycpss91255-lab/base/.github/workflows/build-worker.yaml@v0.43.0-rc9
     with:
       image_name: seggpt
+      # merge_group payload 沒有 head repo 資訊；merge queue 只有 maintainer 能排入，
+      # 視為同 repo 可信來源，build job 才不會被 fork guard 略過（base#1587）。
       merge_group_same_repo: 'true'
       context_path: docker
       platforms: linux/amd64
@@ -72,6 +74,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: 檢查 base subtree、Rust 映像契約與 CI 設定
+        run: |
+          bash test/base_docker.sh
+          bash test/base_runtime.sh
+          bash test/base_ci.sh
       - uses: extractions/setup-just@v4
         with:
           just-version: '1.59.0'
@@ -104,11 +111,6 @@ jobs:
         with:
           just-version: '1.59.0'
       - run: bash tools/onnx_export/tests/recipes.sh
-      - name: 檢查 base subtree、Rust 映像契約與 CI 設定
-        run: |
-          bash test/base_docker.sh
-          bash test/base_runtime.sh
-          bash test/base_ci.sh
       - run: bash tools/spike/test_justfile.sh
         env:
           SEGGPT_WORKSPACE: ${{ github.workspace }}
