@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- 移除 `rust/Dockerfile` 的 `http-runtime` 及 CI 中重複打包 HTTP 映像的步驟。
+
 - 移除 Python 推論套件、開發與部署映像、phase0 CLI 及專屬測試。Rust HTTP 與 CLI 負責部署推論。
 - 移除 PyTorch／Python ORT 的效能量測入口，保留既有對照產物的讀取與 Rust 量測。
 
@@ -18,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI 以容器驗證匯出與小型 ONNX 圖的 CPU ORT 數值一致性。
 
 ### Changed
+
+- 根目錄 `just build`、`just run`、`just test` 使用 base 管理的 `docker/`。HTTP 容器以非 root 執行，`just run` 預設使用 CPU，可用 `SEGGPT_HTTP_EP=cuda` 選擇 CUDA。
 
 - **Docker 映像**：base 管理的 `docker/` 改建 Rust `seggpt-http`，包含 `devel-test`、`runtime`、`runtime-test` 階段。CI 啟用 `build_runtime: true`，並用 `rust_src` 建置 context 提供 Rust 原始碼。`docker/setup.toml` 移除 `privileged`、`cap_add` 和 `/dev` 綁定，並設定 `gpu_mode = "off"`。
 - **CI**：`.github/workflows/main.yaml` 加上 `merge_group` 觸發，並新增聚合 job `ci-rollup`（needs `call-docker-build`），作為 main merge queue 唯一的必要 check。

@@ -8,7 +8,7 @@ SegGPT は 1 組以上の参照画像とマスクを使って対象画像をセ�
 
 ## クイックスタート
 
-Linux x86-64 では NVIDIA GPU コンテナを実行できる Docker、`just`、`curl` が必要です。`SEGGPT_WORKSPACE` にクローン先を含む作業ディレクトリを指定し、`output/i39/models/instance_n2.onnx` と `data/testset` 内の hmbb PNG を用意します。この例では参照画像とマスクを 2 組使います。
+Linux x86-64 では Docker（Buildx を含む）、`just`、`curl` が必要です。この手順では CPU を使用します。`SEGGPT_WORKSPACE` にクローン先を含む作業ディレクトリを指定し、`output/i39/models/instance_n2.onnx` と `data/testset` 内の hmbb PNG を用意します。この例では参照画像とマスクを 2 組使います。
 
 ```bash
 export SEGGPT_WORKSPACE=/path/to/workspace
@@ -48,7 +48,7 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 レスポンスは `http-mask.json` に保存されます。モデルの引数を省略すると、`just run` は `instance_n1.onnx` を読み込みます。リクエストの項目、TensorRT EP context の起動方法、CLI とのピクセル単位の比較は HTTP API ガイドを参照してください。 [HTTP API](rust-http.md)
 
-base が管理する `docker/` イメージでも SegGPT の HTTP サービスを実行できます。 [Docker イメージガイド（繁体字中国語）](../docker/README.md)
+SegGPT の HTTP イメージは `docker/` で定義されています。`just run` は既定で `--ep cpu` を渡します。NVIDIA コンテナ対応ホストでは `SEGGPT_HTTP_EP=cuda` で CUDA を使用できます。 [Docker イメージガイド（繁体字中国語）](../docker/README.md)
 
 ## CPU モード
 
@@ -60,7 +60,7 @@ just cpu-accept
 
 ## Jetson AGX Orin
 
-JetPack 6 aarch64 では Jetson ガイドに従ってクローン先とモデルを準備し、L4T コンテナと Rust バイナリをビルドします。CUDA と TensorRT の実行手順および実機測定については Jetson ガイドと次の issue を参照してください。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
+Jetson には L4T 専用のビルド手順があります。今回の変更は Jetson 実機での確認待ちです。JetPack 6 aarch64 では Jetson ガイドに従ってクローン先とモデルを準備し、L4T コンテナと Rust バイナリをビルドします。CUDA と TensorRT の実行手順および実機測定については Jetson ガイドと次の issue を参照してください。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
 ```bash
 just jetson-image

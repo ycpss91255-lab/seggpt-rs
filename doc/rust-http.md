@@ -8,7 +8,15 @@ seggpt-http [--ep cpu|cuda | --tensorrt-context] MODEL_DIR [MODE N ...]
 
 每組 `MODE N` 指定一個執行模式與參考組數。預設載入 `instance 1`。例如 `/models instance 1 instance 2 semantic 4` 會在監聽前建立三個 session，使用同一程序中對應的 session 回應後續請求。CUDA FP32 使用 `instance_nN.onnx` 或 `semantic_nN.onnx`。加上 `--tensorrt-context` 會使用帶有 `_ctx` 後綴的模型及其相對路徑的預建引擎。每個已載入的模型都會占用記憶體，部署時請依 GPU 容量選擇組合。任何模型或 EP 載入失敗時程序會退出。
 
-HTTP 服務預設使用 CUDA FP32。設定 `--ep cpu` 可使用一般 ONNX 模型在 CPU 執行，回應的 `gpu_mem_mb` 為 0。操作方式與量測見 [Rust CPU 推論](rust-cpu.md)。
+從 repo 根目錄執行 `just build` 建置 `seggpt-http:local`，再以 `MODEL_DIR=/path/to/models just run instance 2` 啟動。recipe 預設傳入 `--ep cpu`，回應的 `gpu_mem_mb` 為 0。設定 `SEGGPT_HTTP_EP=cuda` 可改用 CUDA FP32。直接執行映像時，base entrypoint 接受完整命令，未覆寫時執行 `seggpt-http /models`，由程式預設選擇 CUDA FP32。TensorRT context 的啟動方式如下。
+
+```bash
+docker run --rm --gpus all -p 127.0.0.1:8888:8888 \
+    -v "$MODEL_DIR:/models:ro" seggpt-http:local \
+    seggpt-http --tensorrt-context /models instance 2
+```
+
+容器以非 root 使用者執行，掛載的模型和相對路徑引用的外部資料須可讀。 [Docker 映像指南](../docker/README.md) · [Rust CPU 推論](rust-cpu.md)
 
 ## GET /healthz
 
@@ -40,12 +48,12 @@ HTTP 服務預設使用 CUDA FP32。設定 `--ep cpu` 可使用一般 ONNX 模�
 
 ## 與 CLI 逐像素比對
 
-使用 [README 的 hmbb 請求](../README.md) 產出 `http-mask.json`。停止 HTTP 容器後，以同一模型與 PNG 輸入執行 CLI。令 `OUTPUT` 指向包含 `http-mask.json` 的目錄。
+使用 [README 的 hmbb 請求](../README.md) 產出 `http-mask.json`。停止 HTTP 容器後，以同一 EP、模型與 PNG 輸入執行 CLI。以下使用 README 的 CPU 範例。令 `OUTPUT` 指向包含 `http-mask.json` 的目錄。
 
 ```bash
-# 沿用 README 已建置的 HTTP 映像，執行其中的 CLI。
-docker run --rm --gpus all -v "$MODEL_DIR:/models:ro" -v "$TESTSET:/case:ro" \
-    -v "$OUTPUT:/output" --entrypoint seggpt-infer seggpt-http:local /models /case/hmbb_3.png /output/cli-mask.png \
+just rust-runtime-image
+docker run --rm --network none -v "$MODEL_DIR:/models:ro" -v "$TESTSET:/case:ro" \
+    -v "$OUTPUT:/output" seggpt-i40-runtime:local --ep cpu /models /case/hmbb_3.png /output/cli-mask.png \
     /case/hmbb_1.png /case/hmbb_1_mask.png /case/hmbb_2.png /case/hmbb_2_mask.png
 
 docker build --target smoke-tools -t seggpt-smoke:local rust

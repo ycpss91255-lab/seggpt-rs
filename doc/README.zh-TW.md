@@ -8,7 +8,7 @@ SegGPT 使用一組以上的參考影像與遮罩來分割目標影像。將 BAA
 
 ## 快速開始
 
-Linux x86-64 需要支援 NVIDIA GPU 容器的 Docker、`just` 和 `curl`。將 `SEGGPT_WORKSPACE` 設成包含 clone 的工作區，並備妥 `output/i39/models/instance_n2.onnx` 和 `data/testset` 下的 hmbb PNG。範例使用兩組參考影像與遮罩。
+Linux x86-64 需要 Docker（含 Buildx）、`just` 和 `curl`。快速開始使用 CPU。將 `SEGGPT_WORKSPACE` 設成包含 clone 的工作區，並備妥 `output/i39/models/instance_n2.onnx` 和 `data/testset` 下的 hmbb PNG。範例使用兩組參考影像與遮罩。
 
 ```bash
 export SEGGPT_WORKSPACE=/path/to/workspace
@@ -48,7 +48,7 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
 
 回應會寫入 `http-mask.json`。未指定模型組合時，`just run` 預設載入 `instance_n1.onnx`。HTTP API 文件包含請求欄位、TensorRT EP context 啟動方式和 CLI 逐像素比對。 [HTTP API](rust-http.md)
 
-base 管理的 `docker/` 映像也提供 SegGPT HTTP 服務。 [base Docker 映像指南](../docker/README.md)
+SegGPT HTTP 映像由 `docker/` 定義。`just run` 預設傳入 `--ep cpu`。在支援 NVIDIA 容器的主機上可設定 `SEGGPT_HTTP_EP=cuda` 啟用 CUDA。 [base Docker 映像指南](../docker/README.md)
 
 ## CPU 模式
 
@@ -60,7 +60,7 @@ just cpu-accept
 
 ## Jetson AGX Orin
 
-在 JetPack 6 aarch64 上，依 Jetson 文件準備 checkout 和模型，再建置 L4T 容器與 Rust 執行檔。CUDA、TensorRT 的執行方式及實機量測見 Jetson 文件與 #11。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
+Jetson 使用獨立的 L4T 建置流程，本次變更待實機驗證。在 JetPack 6 aarch64 上，依 Jetson 文件準備 checkout 和模型，再建置 L4T 容器與 Rust 執行檔。CUDA、TensorRT 的執行方式及實機量測見 Jetson 文件與 #11。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
 ```bash
 just jetson-image
