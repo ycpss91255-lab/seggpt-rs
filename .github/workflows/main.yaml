@@ -36,7 +36,7 @@ jobs:
         CARGO_BUILD_JOBS=4
 
   call-release:
-    needs: [call-docker-build, rust, rust-runtime-image, onnx-export]
+    needs: [call-docker-build, rust, rust-contracts, onnx-export]
     if: startsWith(github.ref, 'refs/tags/')
     uses: ycpss91255-lab/base/.github/workflows/release-worker.yaml@v0.43.0-rc9
     with:
@@ -66,8 +66,8 @@ jobs:
       - run: bash rust/tests/ci-jetson.sh
       - run: bash rust/ci-check.sh
 
-  rust-runtime-image:
-    name: Rust HTTP image
+  rust-contracts:
+    name: Rust runtime contracts
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -93,11 +93,6 @@ jobs:
         run: |
           python -m pip install numpy==2.2.6 opencv-python-headless==4.10.0.84
           bash rust/tests/rust-compare.sh
-      - name: 建置並檢查預設 Rust HTTP 映像
-        run: |
-          docker build -t seggpt-http:local rust
-          startup=$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' seggpt-http:local)
-          test "$startup" = '["seggpt-http"] ["/models"]'
 
   onnx-export:
     name: ONNX exporter checks
@@ -121,7 +116,7 @@ jobs:
     # merge queue 唯一的必要 check：needs 的 job 必須全部 success。
     name: ci-rollup
     if: always()
-    needs: [call-docker-build, rust, rust-runtime-image, onnx-export]
+    needs: [call-docker-build, rust, rust-contracts, onnx-export]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

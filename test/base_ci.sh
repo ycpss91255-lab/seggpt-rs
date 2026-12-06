@@ -27,7 +27,11 @@ assert_contains "$worker" 'platforms: linux/amd64'
 assert_contains "$worker" 'build_runtime: true'
 assert_contains "$worker" 'rust_src=./rust'
 assert_contains "$worker" 'CARGO_BUILD_JOBS=4'
-runtime=$(job rust-runtime-image)
+if [[ -n "$(job rust-runtime-image)" ]]; then
+    printf '%s\n' '斷言失敗：base build-worker 必須是 CI 唯一的 HTTP 打包工作' >&2
+    exit 1
+fi
+runtime=$(job rust-contracts)
 exporter=$(job onnx-export)
 for check in base_docker base_runtime base_ci; do
     command="bash test/$check.sh"
@@ -37,4 +41,12 @@ for check in base_docker base_runtime base_ci; do
         exit 1
     fi
 done
-assert_contains "$(job ci-rollup)" 'needs: [call-docker-build, rust, rust-runtime-image, onnx-export]'
+for check in default-recipes cpu-accept rust-compare; do
+    assert_contains "$runtime" "bash rust/tests/$check.sh"
+done
+if [[ "$runtime" == *'docker build'* ]]; then
+    printf '%s\n' '斷言失敗：Rust 契約工作不得建置 Docker 映像' >&2
+    exit 1
+fi
+assert_contains "$(job call-release)" 'needs: [call-docker-build, rust, rust-contracts, onnx-export]'
+assert_contains "$(job ci-rollup)" 'needs: [call-docker-build, rust, rust-contracts, onnx-export]'
