@@ -60,7 +60,7 @@ just cpu-accept
 
 ## Jetson AGX Orin
 
-Jetson 使用獨立的 L4T 建置流程，本次變更待實機驗證。在 JetPack 6 aarch64 上，依 Jetson 文件準備 checkout 和模型，再建置 L4T 容器與 Rust 執行檔。CUDA、TensorRT 的執行方式及實機量測見 Jetson 文件與 #11。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
+Jetson 使用 `rust/jetson/` 的 L4T 映像，與 `docker/` 的 HTTP 映像各自獨立。在 JetPack 6 aarch64 上，依 Jetson 文件準備 checkout 和模型，再建置 L4T 容器與 Rust 執行檔。CUDA、TensorRT 的執行方式及實機量測見 Jetson 文件與 #11。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
 ```bash
 just jetson-image

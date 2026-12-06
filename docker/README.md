@@ -16,6 +16,8 @@ MODEL_DIR=/path/to/models just run instance 2
 
 `just build` 載入 `seggpt-http:local`，`just test` 建置並執行兩個測試階段。`just run` 以 `--ep cpu` 啟動服務，預設從 `models/` 唯讀掛載模型。CUDA 需要 NVIDIA 容器支援，並透過 `SEGGPT_HTTP_EP=cuda` 選擇。
 
+設定 `SEGGPT_HTTP_IMAGE` 可覆寫 `just build` 與 `just run` 的映像標籤。`just run` 的位置參數是模型的 `MODE N` 組合，HTTP 選項僅提供透過 `SEGGPT_HTTP_EP` 選擇的 `--ep`。使用 `--tensorrt-context` 等其他選項時，請直接用 `docker run` 傳入完整的 `seggpt-http` 命令。 [HTTP API 啟動範例](../doc/rust-http.md)
+
 也可透過 base 的 Compose wrapper 建置相同階段。
 
 ```sh
@@ -29,7 +31,7 @@ just docker build --no-prune --target runtime
 
 `docker/` 的 `runtime` 以非 root 使用者執行，entrypoint 是 base 的 `/usr/local/lib/base/entrypoint.sh`。覆寫預設命令時要傳入完整指令，例如 `seggpt-http --ep cpu /models instance 2`。`seggpt-infer` 與批次量測工具 `seggpt_rs` 由 `just rust-runtime-image` 建置的獨立 CLI 映像提供。 [Rust CLI 映像](../doc/rust-runtime.md)
 
-`setup.toml` 預設關閉 GPU 配額與 GUI，使用 bridge 網路。部署所需的硬體配置由部署環境提供。Jetson 使用 `rust/jetson/` 的獨立 L4T 流程，本次變更待實機驗證。 [Jetson 指南](../doc/rust-jetson.md)
+`setup.toml` 預設關閉 GPU 配額與 GUI，使用 bridge 網路。部署所需的硬體配置由部署環境提供。Jetson 使用 `rust/jetson/` 的獨立 L4T 映像。 [Jetson 指南](../doc/rust-jetson.md)
 
 ## ONNX 與 FP32 golden
 

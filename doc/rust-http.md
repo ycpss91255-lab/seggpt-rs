@@ -18,6 +18,8 @@ docker run --rm --gpus all -p 127.0.0.1:8888:8888 \
 
 容器以非 root 使用者執行，掛載的模型和相對路徑引用的外部資料須可讀。 [Docker 映像指南](../docker/README.md) · [Rust CPU 推論](rust-cpu.md)
 
+可設定 `SEGGPT_HTTP_IMAGE` 覆寫 `just build` 和 `just run` 使用的映像標籤。`just run` 接受模型的 `MODE N` 組合，只能透過 `SEGGPT_HTTP_EP` 選擇 `--ep`。需使用其他 HTTP 選項時，請用上方的 `docker run` 方式傳入完整命令。
+
 ## GET /healthz
 
 程序完成所有模型與 EP 初始化並開始監聽後，回應 HTTP 200 與 `{"status":"ok"}`。推論期間仍可查詢健康狀態。

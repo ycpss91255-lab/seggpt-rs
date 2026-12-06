@@ -60,7 +60,7 @@ just cpu-accept
 
 ## Jetson AGX Orin
 
-Jetson には L4T 専用のビルド手順があります。今回の変更は Jetson 実機での確認待ちです。JetPack 6 aarch64 では Jetson ガイドに従ってクローン先とモデルを準備し、L4T コンテナと Rust バイナリをビルドします。CUDA と TensorRT の実行手順および実機測定については Jetson ガイドと次の issue を参照してください。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
+Jetson では `rust/jetson/` の専用 L4T イメージを使用します。このイメージは `docker/` の HTTP イメージから独立しています。JetPack 6 aarch64 では Jetson ガイドに従ってクローン先とモデルを準備し、L4T コンテナと Rust バイナリをビルドします。CUDA と TensorRT の実行手順および実機測定については Jetson ガイドと次の issue を参照してください。 [Jetson](rust-jetson.md) · [seggpt-rs #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
 ```bash
 just jetson-image
