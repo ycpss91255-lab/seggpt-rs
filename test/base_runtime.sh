@@ -17,6 +17,10 @@ for stage in sys devel-base devel devel-test runtime-base runtime runtime-test; 
 done
 assert 'runtime-test 必須驗證真正的 runtime' grep -Fxq 'FROM runtime AS runtime-test' docker/Dockerfile
 assert 'runtime 預設啟動 Rust HTTP' grep -Fxq 'CMD ["seggpt-http", "/models"]' docker/Dockerfile
+if grep -Eq '^FROM .* AS http-runtime$|seggpt-http' rust/Dockerfile; then
+    printf '%s\n' '斷言失敗：rust/Dockerfile 不得打包 HTTP 映像' >&2
+    exit 1
+fi
 for dockerfile in docker/Dockerfile rust/Dockerfile; do
     assert "$dockerfile 必須使用共用的原生打包流程" \
         grep -Fq 'install-native-runtime.sh' "$dockerfile"
