@@ -77,6 +77,8 @@ exec "{shutil.which('awk')}" "$@"
         bake_index, bake = bakes[0]
         self.assertTrue((work / "stage/deployment-build.json").is_file())
         self.assertIn("--load", bake)
+        self.assertIn("--allow", bake)
+        self.assertEqual(bake[bake.index("--allow") + 1], f"fs.read={ROOT}")
         self.assertEqual(bake[bake.index("-f") + 1], str(SCRIPT.with_name("stage1-bake.hcl")))
         self.assertEqual(bake[bake.index("--builder") + 1], "seggpt-local-i31")
         self.assertEqual(commands[bake_index - 1], ["ps", "--format", "{{.Names}}"])

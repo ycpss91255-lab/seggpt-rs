@@ -112,7 +112,7 @@ local_build() {
     else
         cat "$repo/docker/Dockerfile" "$repo/tools/attribution/Dockerfile.append" > "$track/Dockerfile"
         I31_BAKE_REPO="$repo" I31_BAKE_DOCKERFILE="$track/Dockerfile" \
-            local_build_job bake --builder "$name" --load \
+            local_build_job bake --builder "$name" --load --allow "fs.read=$repo" \
             -f "$repo/tools/attribution/stage1-bake.hcl" \
             --metadata-file "$track/deployment-build.pending.json"
         mv "$track/deployment-build.pending.json" "$track/deployment-build.json"
