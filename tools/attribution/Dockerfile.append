@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=native /native/ /opt/seggpt/
 COPY --from=attribution-wheels /python/ /opt/python/
 WORKDIR /app
-COPY --from=attribution_src tools/attribution/inference.py tools/attribution/accuracy.py tools/attribution/sampling.py tools/attribution/report.py /app/tools/attribution/
+COPY --from=attribution_src tools/attribution/inference.py tools/attribution/accuracy.py tools/attribution/sampling.py tools/attribution/memory.py tools/attribution/report.py /app/tools/attribution/
 COPY --from=attribution_src tools/onnx_export/common.py /app/tools/onnx_export/
 COPY --from=attribution_src tools/deploy_quant/counts.py /app/tools/deploy_quant/
 ENV PYTHONPATH=/opt/python PYTHONDONTWRITEBYTECODE=1 \
