@@ -51,7 +51,28 @@ class RetestTest(unittest.TestCase):
         self.assertEqual(ps.call_count, 1)
         sleep.assert_called_once()
 
-    def test_historical_load_and_tail_alone_do_not_select_a_retest(self):
+    def test_missing_cpu_counters_select_entire_historical_matrix(self):
+        steps = desktop.plan()
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            for step in steps:
+                path = source / step.name
+                path.mkdir()
+                (path / "result.json").write_text(json.dumps({
+                    "host_samples": [{"seconds": 0, "loadavg_1m": 1},
+                                     {"seconds": 1, "loadavg_1m": 2}],
+                }))
+            report = self.retest.audit(source)
+        self.assertTrue(all(row["external"]["status"] == "unverified" for row in report["loads"]))
+        self.assertEqual({row["reason"] for row in report["runs"]}, {"unverified"})
+        names = {desktop.Run(**{key: row[key] for key in ("language", "ep", "n", "round")}).name
+                 for row in report["runs"]}
+        self.assertEqual(names, {step.name for step in steps})
+        self.assertEqual(sum(row["round"] == 0 for row in report["runs"]), 24)
+        self.assertEqual(sum(row["round"] > 0 for row in report["runs"]), 72)
+        self.assertIn("未驗證", self.retest.load_table(report))
+
+    def test_historical_load_and_tail_are_reported_without_attributing_interference(self):
         steps = [step for step in desktop.plan()
                  if step.n == 2 and step.ep == "cuda-tf32" and step.round == 0]
         with tempfile.TemporaryDirectory() as directory:
@@ -66,8 +87,8 @@ class RetestTest(unittest.TestCase):
             with patch.object(desktop, "plan", return_value=steps):
                 report = self.retest.audit(source, 4)
         self.assertTrue(all(row["tail"] for row in report["loads"]))
-        self.assertTrue(all(row["external"]["status"] == "missing" for row in report["loads"]))
-        self.assertEqual(report["runs"], [])
+        self.assertTrue(all(row["external"]["status"] == "unverified" for row in report["loads"]))
+        self.assertEqual({row["reason"] for row in report["runs"]}, {"unverified"})
 
     def test_retest_preserves_results_when_load_rises_and_records_qualification(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -100,3 +121,26 @@ class RetestTest(unittest.TestCase):
                 "external": {"status": "high", "coverage_seconds": 2, "wall_seconds": 2,
                              "mean_cores": 5, "max_cores": 5, "threshold_cores": 4},
             })
+
+    def test_unverified_plan_can_run_without_an_external_cpu_cutoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            destination = root / "retest" / desktop.Run("rust", "cuda", 1, 0).name
+
+            def fake_measure(step, command, output, *, resume):
+                self.assertTrue(resume)
+                output.mkdir()
+                samples = [{"seconds": n, "host_busy_usec": n * 2_000_000,
+                            "container_cpu_usec": n * 1_000_000} for n in (0, 1)]
+                (output / "result.json").write_text(json.dumps({"host_samples": samples}))
+
+            report = {"external_cores_threshold": None, "runs": [
+                {"language": "rust", "ep": "cuda", "n": 1, "round": 0, "reason": "unverified"},
+            ]}
+            with (patch.object(desktop, "LOCK", root / "lock"),
+                  patch.object(desktop, "run_measurement", side_effect=fake_measure)):
+                self.retest.execute_plan(report, root / "original", destination.parent,
+                                         root, root / "contexts")
+            result = json.loads((destination / "result.json").read_text())["retest"]
+            self.assertEqual(result["reason"], "unverified")
+            self.assertEqual(result["external"]["status"], "observed")

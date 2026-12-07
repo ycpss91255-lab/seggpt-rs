@@ -17,7 +17,7 @@ def summarize_external(samples, threshold):
     coverage = sum(dt for dt, _ in intervals)
     mean = sum(dt * cores for dt, cores in intervals) / coverage if coverage else None
     if mean is None:
-        status = "missing"
+        status = "unverified"
     elif threshold is None:
         status = "observed"
     else:
@@ -43,6 +43,8 @@ def audit(source, threshold=None):
         key = (step.ep, step.n, bool(step.round))
         if external["status"] == "high":
             selected[key] = "external_cpu"
+        elif external["status"] == "unverified":
+            selected.setdefault(key, "unverified")
 
     runs = []
     for cold in (False, True):
@@ -66,7 +68,10 @@ def load_table(report):
         external = row["external"]
         mean, maximum = external["mean_cores"], external["max_cores"]
         cpu = "無法判定" if mean is None else f"{mean:.2f}／{maximum:.2f}"
-        observation = "外部 CPU 超過門檻" if external["status"] == "high" else "—"
+        observation = {
+            "high": "外部 CPU 超過門檻",
+            "unverified": "未驗證",
+        }.get(external["status"], "—")
         if row["tail"]:
             observation = "尾延遲待查" if observation == "—" else observation + "、尾延遲待查"
         lines.append(
@@ -88,11 +93,11 @@ def execute_plan(report, source, output, workspace, contexts):
     if output == source or output.is_relative_to(source) or source.is_relative_to(output):
         raise ValueError("重測目錄與原始結果目錄必須各自獨立")
     if not report["runs"]:
-        print("現有資料未確認需重測的外部 CPU 干擾，未啟動容器。")
+        print("沒有待重測的配對，未啟動容器。")
         return
-    threshold = float(report["external_cores_threshold"])
-    if not math.isfinite(threshold) or threshold <= 0:
-        raise ValueError("負載門檻須為正數")
+    threshold = report["external_cores_threshold"]
+    if threshold is not None and (not math.isfinite(threshold) or threshold <= 0):
+        raise ValueError("外部 CPU 門檻須為正數")
     with desktop.desktop_lock():
         output.mkdir(parents=True, exist_ok=True)
         for row in report["runs"]:
