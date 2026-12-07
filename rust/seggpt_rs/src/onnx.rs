@@ -110,25 +110,36 @@ impl SegGpt {
         )
     }
 
+    fn model_path(&self, mode: Mode, n: usize) -> Result<PathBuf> {
+        let name = match mode {
+            Mode::Instance => "instance",
+            Mode::Semantic => "semantic",
+        };
+        let suffix = if self.backend == Backend::TensorRtContext {
+            "_ctx"
+        } else {
+            ""
+        };
+        let path = self.directory.join(format!("{name}_n{n}{suffix}.onnx"));
+        if path.is_file() {
+            return Ok(path);
+        }
+        if mode == Mode::Instance && self.backend != Backend::TensorRtContext {
+            let exported = self.directory.join(format!("seggpt_n{n}.onnx"));
+            if exported.is_file() {
+                return Ok(exported);
+            }
+        }
+        Err(format!("找不到 ONNX 模型：{}", path.display()).into())
+    }
+
     fn session(&mut self, mode: Mode, n: usize) -> Result<&mut Session> {
         if !self
             .session
             .as_ref()
             .is_some_and(|(kind, count, _)| *kind == mode && *count == n)
         {
-            let name = match mode {
-                Mode::Instance => "instance",
-                Mode::Semantic => "semantic",
-            };
-            let suffix = if self.backend == Backend::TensorRtContext {
-                "_ctx"
-            } else {
-                ""
-            };
-            let path = self.directory.join(format!("{name}_n{n}{suffix}.onnx"));
-            if !path.is_file() {
-                return Err(format!("找不到 ONNX 模型：{}", path.display()).into());
-            }
+            let path = self.model_path(mode, n)?;
             // 先釋放上一個 session，避免切換模型時同時載入兩份權重。
             self.session = None;
             let environment = environment()?;
@@ -219,7 +230,69 @@ fn cuda_arena_peak_mb(session: &Session) -> Result<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::cuda_provider;
+    use super::{cuda_provider, Mode, SegGpt};
+    use std::{fs, path::PathBuf};
+
+    struct ModelDirectory(PathBuf);
+
+    impl ModelDirectory {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("seggpt-{}-{name}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            let path = self.0.join(name);
+            fs::File::create(&path).unwrap();
+            path
+        }
+    }
+
+    impl Drop for ModelDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn instance_model_falls_back_to_exported_name() {
+        let directory = ModelDirectory::new("exported");
+        let exported = directory.file("seggpt_n2.onnx");
+        for model in [SegGpt::new(&directory.0), SegGpt::with_cpu(&directory.0)] {
+            assert_eq!(
+                model
+                    .model_path(Mode::Instance, 2)
+                    .map_err(|error| error.to_string()),
+                Ok(exported.clone())
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_model_names_keep_priority() {
+        let directory = ModelDirectory::new("canonical");
+        directory.file("seggpt_n2.onnx");
+        let canonical = directory.file("instance_n2.onnx");
+        assert_eq!(
+            SegGpt::new(&directory.0)
+                .model_path(Mode::Instance, 2)
+                .unwrap(),
+            canonical
+        );
+    }
+
+    #[test]
+    fn semantic_and_context_do_not_use_fp32_instance_alias() {
+        let directory = ModelDirectory::new("other-modes");
+        directory.file("seggpt_n2.onnx");
+        assert!(SegGpt::new(&directory.0)
+            .model_path(Mode::Semantic, 2)
+            .is_err());
+        assert!(SegGpt::with_tensorrt_context(&directory.0)
+            .model_path(Mode::Instance, 2)
+            .is_err());
+    }
 
     #[test]
     fn api_cuda_provider_matches_spike_thresholds() {
