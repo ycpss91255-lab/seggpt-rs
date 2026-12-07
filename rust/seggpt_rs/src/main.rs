@@ -654,7 +654,9 @@ mod attribution_tests {
     fn desktop_context_requires_an_explicit_context_model_directory() {
         let unchanged = parse_ep("tensorrt-mixed").unwrap();
         assert_eq!(
-            resolve_model_path(unchanged, None, 2).unwrap_err().to_string(),
+            resolve_model_path(unchanged, None, 2)
+                .unwrap_err()
+                .to_string(),
             "tensorrt-mixed 需要 --model-dir"
         );
         let provider = parse_ep("tensorrt-context").expect("應支援已預建的 EPContext");
