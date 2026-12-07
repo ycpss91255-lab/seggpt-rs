@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from tools.attribution import inference
 
@@ -30,6 +31,10 @@ class InferenceTest(unittest.TestCase):
             ("post", prediction, target.shape),
         ])
         self.assertGreaterEqual(timing["end_to_end_ms"], timing["session_ms"])
+        with patch.object(inference, "perf_counter", side_effect=(1.0, 1.125, 1.375, 1.875)):
+            _, _, staged = inference.predict(common, session, (target, ["ref"], ["label"]))
+        self.assertEqual(staged, {"preprocess_ms": 125, "session_ms": 250,
+                                  "postprocess_ms": 500, "end_to_end_ms": 875})
 
     def test_groups_cases_by_prompt_count_and_saves_only_recorded_samples(self):
         cases = [{"id": "one", "refs": [1]}, {"id": "two", "refs": [1, 2]},
@@ -52,6 +57,8 @@ class InferenceTest(unittest.TestCase):
         self.assertEqual([(case, pred) for _, case, pred, _ in saved],
                          [("one", 1), ("another", 1), ("two", 2)])
         self.assertEqual([len(timing["session_ms"]) for _, _, _, timing in saved], [2, 2, 2])
+        self.assertEqual([len(timing["preprocess_ms"]) for _, _, _, timing in saved], [2, 2, 2])
+        self.assertEqual([len(timing["postprocess_ms"]) for _, _, _, timing in saved], [2, 2, 2])
 
     def test_gpu_configs_match_rust_and_select_external_contexts(self):
         models = Path("/models")

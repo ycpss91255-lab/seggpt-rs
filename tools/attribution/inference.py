@@ -8,6 +8,9 @@ from time import perf_counter
 from tools.attribution.sampling import latency, load_summary
 
 
+TIMING_KEYS = ("preprocess_ms", "session_ms", "postprocess_ms", "end_to_end_ms")
+
+
 def session_config(model_dir, n, ep):
     path = model_dir / f"seggpt_n{n}.onnx"
     if ep == "cpu":
@@ -21,6 +24,17 @@ def session_config(model_dir, n, ep):
     if ep == "tensorrt-context":
         providers.insert(0, "TensorrtExecutionProvider")
     return path, providers
+
+
+def create_session(ort, path, providers, options):
+    session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
+    primary = providers[0]
+    if isinstance(primary, tuple):
+        primary = primary[0]
+    if session.get_providers()[0] != primary:
+        raise RuntimeError(f"預期 {primary}，實際 providers 為 {session.get_providers()}")
+    session.disable_fallback()
+    return session
 
 
 def select_cases(cases, sweep):
@@ -38,9 +52,12 @@ def predict(common, session, images):
     prediction, = session.run(["pred"], inputs)
     run_end = perf_counter()
     mask = common.postprocess(prediction, images[0].shape)
+    finish = perf_counter()
     return mask, prediction, {
+        "preprocess_ms": (run_start - start) * 1000,
         "session_ms": (run_end - run_start) * 1000,
-        "end_to_end_ms": (perf_counter() - start) * 1000,
+        "postprocess_ms": (finish - run_end) * 1000,
+        "end_to_end_ms": (finish - start) * 1000,
     }
 
 
@@ -54,7 +71,7 @@ def run_cases(common, cases, session_factory, output, *, warmup, samples):
         session = session_factory(n)
         for case in group:
             images = common.load(case)
-            timings = {"session_ms": [], "end_to_end_ms": []}
+            timings = {key: [] for key in TIMING_KEYS}
             during = []
             for _ in range(warmup):
                 predict(common, session, images)
@@ -97,13 +114,7 @@ def main():
             options.intra_op_num_threads = args.threads if args.threads is not None else 32
         if args.ep != "cpu":
             options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-        session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
-        primary = providers[0]
-        if isinstance(primary, tuple):
-            primary = primary[0]
-        if session.get_providers()[0] != primary:
-            raise RuntimeError(f"預期 {primary}，實際 providers 為 {session.get_providers()}")
-        session.disable_fallback()
+        session = create_session(ort, path, providers, options)
         if args.ep != "cpu" and args.measure_case is None:
             from tools.attribution.memory import trim_glibc
             trim_glibc()
