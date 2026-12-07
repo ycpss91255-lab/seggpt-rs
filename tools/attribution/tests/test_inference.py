@@ -1,0 +1,54 @@
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+from tools.attribution import inference
+
+
+class InferenceTest(unittest.TestCase):
+    def test_cpu_provider_uses_reference_model_and_no_gpu_provider(self):
+        self.assertEqual(inference.session_config(Path("/models"), 2, "cpu"),
+                         (Path("/models/seggpt_n2.onnx"), ["CPUExecutionProvider"]))
+
+    def test_end_to_end_passes_preprocessed_input_and_target_shape(self):
+        calls = []
+        target = SimpleNamespace(shape=(17, 31, 3))
+        prepared = {"images": object(), "masks": object()}
+        prediction = object()
+        common = SimpleNamespace(
+            inputs=lambda *images: calls.append(("pre", images)) or prepared,
+            postprocess=lambda pred, shape: calls.append(("post", pred, shape)) or "mask",
+        )
+        session = SimpleNamespace(
+            run=lambda names, feeds: calls.append(("run", names, feeds)) or [prediction],
+        )
+        mask, pred, timing = inference.predict(common, session, (target, ["ref"], ["label"]))
+        self.assertEqual((mask, pred), ("mask", prediction))
+        self.assertEqual(calls, [
+            ("pre", (target, ["ref"], ["label"])),
+            ("run", ["pred"], prepared),
+            ("post", prediction, target.shape),
+        ])
+        self.assertGreaterEqual(timing["end_to_end_ms"], timing["session_ms"])
+
+    def test_groups_cases_by_prompt_count_and_saves_only_recorded_samples(self):
+        cases = [{"id": "one", "refs": [1]}, {"id": "two", "refs": [1, 2]},
+                 {"id": "another", "refs": [1]}]
+        sessions = []
+        saved = []
+        common = SimpleNamespace(
+            load=lambda case: (SimpleNamespace(shape=(1, 1)), case["refs"], []),
+            inputs=lambda *images: len(images[1]),
+            postprocess=lambda pred, shape: pred,
+            save_result=lambda destination, case, mask, pred, timing: saved.append(
+                (destination, case["id"], pred, timing)),
+        )
+        def session_factory(n):
+            sessions.append(n)
+            return SimpleNamespace(run=lambda names, feeds: [feeds])
+
+        inference.run_cases(common, cases, session_factory, Path("out"), warmup=1, samples=2)
+        self.assertEqual(sessions, [1, 2])
+        self.assertEqual([(case, pred) for _, case, pred, _ in saved],
+                         [("one", 1), ("another", 1), ("two", 2)])
+        self.assertEqual([len(timing["session_ms"]) for _, _, _, timing in saved], [2, 2, 2])
