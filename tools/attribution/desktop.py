@@ -1,6 +1,6 @@
 """產生並依序執行桌機的成對量測。預設只輸出命令。"""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import fcntl
 import json
@@ -8,8 +8,9 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import tempfile
 from threading import Event, Thread
-from time import monotonic
+from time import monotonic, sleep
 
 from tools.attribution.sampling import latency, load_summary
 from tools.deploy_quant.measure import measure
@@ -19,6 +20,11 @@ EPS = ("cuda", "cuda-tf32", "tensorrt-context")
 COUNTS = (1, 2, 4, 8)
 GIB_KIB = 1024**2
 ROOT = Path(__file__).resolve().parents[2]
+LOCK = ROOT / ".cache/i31-desktop.lock"
+
+
+class HostMemoryPressure(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -95,18 +101,36 @@ def available_kib(meminfo):
 
 def require_memory(available):
     if available < 6 * GIB_KIB:
-        raise RuntimeError(f"WSL 可用記憶體低於 6 GiB：{available / GIB_KIB:.2f} GiB")
+        raise HostMemoryPressure(f"WSL 可用記憶體低於 6 GiB：{available / GIB_KIB:.2f} GiB")
+
+
+def host_memory_kib():
+    return available_kib(Path("/proc/meminfo").read_text())
+
+
+def wait_for_host(start_gib):
+    while True:
+        if host_memory_kib() >= start_gib * GIB_KIB:
+            if not subprocess.check_output(["docker", "ps", "-q"], text=True, timeout=15).strip():
+                return
+        sleep(5)
+
+
+@contextmanager
+def desktop_lock():
+    LOCK.parent.mkdir(exist_ok=True)
+    inherited = os.environ.get("SEGGPT_I31_LOCK_FD")
+    handle = nullcontext(int(inherited)) if inherited else LOCK.open("a")
+    with handle as lock_file:
+        if inherited and not os.path.samestat(os.fstat(lock_file), LOCK.stat()):
+            raise RuntimeError("繼承的 fd 未指向桌機佇列鎖")
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
 
 
 @contextmanager
 def monitor(name, *, start_gib):
-    meminfo = Path("/proc/meminfo")
-    available = available_kib(meminfo.read_text())
-    require_memory(available)
-    if available < start_gib * GIB_KIB:
-        raise RuntimeError(f"WSL 可用記憶體須達 {start_gib} GiB 才開始此跑次")
-    if subprocess.check_output(["docker", "ps", "-q"], text=True).strip():
-        raise RuntimeError("桌機已有執行中的容器")
+    wait_for_host(start_gib)
     stop = Event()
     errors = []
     observations = []
@@ -114,7 +138,7 @@ def monitor(name, *, start_gib):
 
     def sample():
         while not stop.is_set():
-            available = available_kib(meminfo.read_text())
+            available = host_memory_kib()
             observations.append({"seconds": monotonic() - start,
                                  "available_kib": available, "loadavg_1m": os.getloadavg()[0]})
             try:
@@ -138,7 +162,37 @@ def monitor(name, *, start_gib):
 
 
 def write_json(path, data):
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    pending.replace(path)
+
+
+def completed_result(result):
+    if "warmup" in result:
+        statistics = result["statistics"]
+        return result["warmup"] == 5 and all(
+            len(statistics[key]["samples_ms"]) == 100 for key in ("end_to_end_ms", "session_ms")
+        )
+    return all(result[key] > 0 for key in (
+        "first_inference_seconds", "inference_seconds", "idle_rss_bytes", "inference_peak_rss_bytes",
+    ))
+
+
+def resume_destination(destination):
+    result = destination / "result.json"
+    if result.is_file():
+        try:
+            data = json.loads(result.read_text())
+            if isinstance(data, dict) and completed_result(data):
+                return False
+        except (json.JSONDecodeError, KeyError, TypeError):
+            pass
+    if destination.exists():
+        attempts = destination.parent / "attempts"
+        attempts.mkdir(exist_ok=True)
+        archive = Path(tempfile.mkdtemp(dir=attempts))
+        destination.rename(archive / destination.name)
+    return True
 
 
 @contextmanager
@@ -169,8 +223,10 @@ def monitor_gpu(destination):
 
 def execute(step, args, destination):
     destination.mkdir()
-    with (destination / "container.log").open("w") as log:
-        with monitor(step.name, start_gib=8) as load, monitor_gpu(destination):
+    load = None
+    try:
+        with ((destination / "container.log").open("w") as log,
+              monitor(step.name, start_gib=8) as load, monitor_gpu(destination)):
             if step.round:
                 def pid():
                     return int(subprocess.check_output([
@@ -183,12 +239,29 @@ def execute(step, args, destination):
                 raw = json.loads((destination / f"sweep-n{step.n}" / "latency.json").read_text())
                 if any(len(raw[key]) != 100 for key in ("end_to_end_ms", "session_ms")):
                     raise RuntimeError("暖機後應各有 100 筆樣本")
-                result = {"warmup": 5, "statistics": {key: latency(raw[key])
-                          for key in ("end_to_end_ms", "session_ms")}}
-        values = [entry["loadavg_1m"] for entry in load]
-        result["host_load"] = load_summary(values[0], values, os.getloadavg()[0])
-        result["host_samples"] = load
-        write_json(destination / "result.json", result)
+                timing_keys = ("end_to_end_ms", "session_ms", "preprocess_ms", "postprocess_ms")
+                result = {"warmup": 5, "statistics": {
+                    key: latency(raw[key]) for key in timing_keys if key in raw
+                }}
+    finally:
+        if load:
+            write_json(destination / "host-samples.json", load)
+    values = [entry["loadavg_1m"] for entry in load]
+    result["host_load"] = load_summary(values[0], values, os.getloadavg()[0])
+    result["host_samples"] = load
+    write_json(destination / "result.json", result)
+
+
+def run_measurement(step, command_line, destination, *, resume):
+    if resume and not resume_destination(destination):
+        return
+    while True:
+        try:
+            execute(step, command_line, destination)
+            return
+        except HostMemoryPressure as error:
+            print(f"{step.name}：{error}，等待桌機恢復後重試", flush=True)
+            resume_destination(destination)
 
 
 def main():
@@ -197,9 +270,12 @@ def main():
         parser.add_argument(f"--{key}", required=True, type=lambda path: Path(path).resolve())
     parser.add_argument("--run", action="store_true", help="獲得桌機 GPU 授權後才使用")
     parser.add_argument("--prebuild", action="store_true", help="先建立外部 EPContext")
+    parser.add_argument("--resume", action="store_true", help="保留已完成組別並重跑其餘組別")
     parser.add_argument("--n", type=int, choices=COUNTS)
     parser.add_argument("--ep", choices=EPS)
     args = parser.parse_args()
+    if args.prebuild and args.resume:
+        parser.error("--resume 僅支援量測")
 
     if args.prebuild:
         jobs = [
@@ -221,13 +297,10 @@ def main():
 
     args.output.mkdir(parents=True, exist_ok=True)
     args.contexts.mkdir(parents=True, exist_ok=True)
-    lock = ROOT / ".cache/i31-desktop.lock"
-    lock.parent.mkdir(exist_ok=True)
-    with lock.open("w") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with desktop_lock():
         for step, destination, command_line in jobs:
             if step is not None:
-                execute(step, command_line, destination)
+                run_measurement(step, command_line, destination, resume=args.resume)
                 continue
             destination.mkdir()
             with (destination / "container.log").open("w") as log:

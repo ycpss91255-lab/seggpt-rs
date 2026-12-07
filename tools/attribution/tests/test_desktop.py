@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -7,6 +8,64 @@ from tools.attribution import desktop
 
 
 class DesktopTest(unittest.TestCase):
+    def test_waits_for_available_memory_and_idle_docker(self):
+        self.assertTrue(callable(getattr(desktop, "wait_for_host", None)))
+        with (
+            patch.object(desktop, "host_memory_kib", side_effect=(5, 8, 8)),
+            patch.object(desktop, "GIB_KIB", 1),
+            patch.object(desktop.subprocess, "check_output", side_effect=("neighbor\n", "")) as ps,
+            patch.object(desktop, "sleep") as sleep,
+        ):
+            desktop.wait_for_host(8)
+        self.assertEqual(ps.call_count, 2)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_memory_pressure_archives_attempt_and_retries_once_host_recovers(self):
+        self.assertTrue(callable(getattr(desktop, "run_measurement", None)))
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp) / "run"
+            step = desktop.Run("python", "cuda", 8, 0)
+            attempts = []
+
+            def execute(*args):
+                destination.mkdir()
+                attempts.append(destination)
+                if len(attempts) == 1:
+                    (destination / "container.log").write_text("memory pressure")
+                    raise desktop.HostMemoryPressure("memory pressure")
+
+            with patch.object(desktop, "execute", side_effect=execute):
+                desktop.run_measurement(step, [], destination, resume=True)
+            self.assertEqual(len(attempts), 2)
+            archived, = (Path(temp) / "attempts").glob("*/run/container.log")
+            self.assertEqual(archived.read_text(), "memory pressure")
+
+    def test_resume_keeps_completed_results_and_archives_partial_attempts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            completed = root / "completed"
+            completed.mkdir()
+            (completed / "result.json").write_text(json.dumps({
+                "warmup": 5,
+                "statistics": {key: {"samples_ms": [1] * 100}
+                               for key in ("session_ms", "end_to_end_ms")},
+            }))
+            incomplete = root / "incomplete"
+            incomplete.mkdir()
+            (incomplete / "container.log").write_text("interrupted")
+            self.assertTrue(callable(getattr(desktop, "resume_destination", None)))
+            self.assertFalse(desktop.resume_destination(completed))
+            self.assertTrue(desktop.resume_destination(incomplete))
+            self.assertTrue(desktop.resume_destination(root / "new"))
+            self.assertFalse(incomplete.exists())
+            archived, = (root / "attempts").glob("*/incomplete/container.log")
+            self.assertEqual(archived.read_text(), "interrupted")
+            self.assertTrue((completed / "result.json").is_file())
+            malformed = root / "malformed"
+            malformed.mkdir()
+            (malformed / "result.json").write_text("{}")
+            self.assertTrue(desktop.resume_destination(malformed))
+
     def test_plan_pairs_24_warm_runs_and_72_fresh_cold_runs(self):
         steps = desktop.plan()
         warm = [step for step in steps if step.round == 0]
