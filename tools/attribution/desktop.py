@@ -58,7 +58,7 @@ def container(name):
     ]
 
 
-def command(step, data, models, contexts, output):
+def command(step, data, models, contexts, output, *, nice=False):
     args = container(step.name)
     args.extend(["-v", f"{data}:/ws/data:ro", "-v", f"{output}:/output",
                  "-e", "SEGGPT_WORKSPACE=/ws", "-e", "SEGGPT_OUTPUT=/output"])
@@ -71,14 +71,20 @@ def command(step, data, models, contexts, output):
         args.extend(["-v", f"{models}:/models:ro"])
     if step.round:
         args.append("-i")
+    if nice:
+        args.extend(["--entrypoint", "nice"])
     if step.language == "python":
-        args.extend(["-e", "PYTHONPATH=/app:/opt/python", "seggpt-i31-desktop:python",
-                     "--models", model_dir, "--ep", step.ep, "--sweep", str(step.n)])
+        args.extend(["-e", "PYTHONPATH=/app:/opt/python", "seggpt-i31-desktop:python"])
+        if nice:
+            args.extend(["-n", "10", "python3", "-m", "tools.attribution.inference"])
+        args.extend(["--models", model_dir, "--ep", step.ep, "--sweep", str(step.n)])
         if step.round:
             return args + ["--measure-case", f"sweep-n{step.n}"]
     else:
-        args.extend(["seggpt-i31-desktop:cli", "--model-dir", model_dir, "--ep", step.ep,
-                     "--sweep", "--n", str(step.n)])
+        args.append("seggpt-i31-desktop:cli")
+        if nice:
+            args.extend(["-n", "10", "seggpt_rs"])
+        args.extend(["--model-dir", model_dir, "--ep", step.ep, "--sweep", "--n", str(step.n)])
         if step.round:
             return args + ["--measure", "--output", "/output"]
     return args + ["--warmup", "5", "--samples", "100", "--output", "/output"]
