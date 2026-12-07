@@ -12,6 +12,7 @@ import tempfile
 from threading import Event, Thread
 from time import monotonic, sleep
 
+from tools.attribution.cpu_usage import Counters
 from tools.attribution.sampling import latency, load_summary
 from tools.deploy_quant.measure import measure
 
@@ -108,11 +109,20 @@ def host_memory_kib():
     return available_kib(Path("/proc/meminfo").read_text())
 
 
-def wait_for_host(start_gib):
+def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0):
+    quiet_since = None
     while True:
-        if host_memory_kib() >= start_gib * GIB_KIB:
-            if not subprocess.check_output(["docker", "ps", "-q"], text=True, timeout=15).strip():
+        now = monotonic()
+        quiet = (host_memory_kib() >= start_gib * GIB_KIB
+                 and (max_load is None or os.getloadavg()[0] <= max_load)
+                 and not subprocess.check_output(["docker", "ps", "-q"], text=True, timeout=15).strip())
+        if quiet:
+            if quiet_since is None:
+                quiet_since = now
+            if now - quiet_since >= quiet_seconds:
                 return
+        else:
+            quiet_since = None
         sleep(5)
 
 
@@ -130,23 +140,25 @@ def desktop_lock():
 
 @contextmanager
 def monitor(name, *, start_gib):
-    wait_for_host(start_gib)
+    wait_for_host(start_gib, max_load=2, quiet_seconds=60)
     stop = Event()
     errors = []
     observations = []
     start = monotonic()
+    counters = Counters(name)
 
     def sample():
         while not stop.is_set():
             available = host_memory_kib()
-            observations.append({"seconds": monotonic() - start,
-                                 "available_kib": available, "loadavg_1m": os.getloadavg()[0]})
             try:
                 require_memory(available)
-            except RuntimeError as error:
+            except HostMemoryPressure as error:
                 errors.append(error)
                 subprocess.run(["docker", "kill", name], capture_output=True, timeout=15)
                 return
+            cpu = counters.snapshot()
+            observations.append({"seconds": monotonic() - start,
+                                 "available_kib": available, "loadavg_1m": os.getloadavg()[0], **cpu})
             stop.wait(0.25)
 
     thread = Thread(target=sample, daemon=True)
