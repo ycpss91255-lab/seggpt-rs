@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.attribution import desktop
 
@@ -59,3 +60,25 @@ class DesktopTest(unittest.TestCase):
         self.assertIn("seggpt.desktop=i31", command)
         self.assertIn("seggpt-i31-desktop-prebuild-n8", command)
         self.assertEqual(command[-3:], ["/models", "/contexts", "8"])
+
+    def test_gpu_monitor_records_raw_samples_and_stops_after_failure(self):
+        self.assertTrue(callable(getattr(desktop, "monitor_gpu", None)))
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp)
+            with patch.object(desktop.subprocess, "Popen") as popen:
+                def start(command, *, stdout, stderr):
+                    self.assertIn("--loop-ms=500", command)
+                    fields = next(arg for arg in command if arg.startswith("--query-gpu="))
+                    for field in ("timestamp", "power.draw", "temperature.gpu", "clocks.sm"):
+                        self.assertIn(field, fields)
+                    stdout.write("2026/12/07 23:00:00.000, 36.87, 44, 967\n")
+                    return popen.return_value
+
+                popen.side_effect = start
+                popen.return_value.__enter__.return_value = popen.return_value
+                popen.return_value.poll.return_value = None
+                with self.assertRaisesRegex(ValueError, "推論失敗"):
+                    with desktop.monitor_gpu(destination):
+                        raise ValueError("推論失敗")
+                popen.return_value.terminate.assert_called_once()
+                self.assertIn("36.87, 44, 967", (destination / "gpu-samples.csv").read_text())

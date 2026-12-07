@@ -141,10 +141,36 @@ def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
+@contextmanager
+def monitor_gpu(destination):
+    samples = destination / "gpu-samples.csv"
+    command = [
+        "/usr/lib/wsl/lib/nvidia-smi",
+        "--query-gpu=timestamp,index,utilization.gpu,memory.used,power.draw,temperature.gpu,clocks.sm,clocks.mem",
+        "--format=csv", "--loop-ms=500",
+    ]
+    with samples.open("w") as raw, (destination / "gpu-sampler.log").open("w") as errors:
+        with subprocess.Popen(command, stdout=raw, stderr=errors) as sampler:
+            try:
+                yield
+                if sampler.poll() is not None:
+                    raise RuntimeError(f"GPU 取樣程序提早結束，狀態 {sampler.returncode}")
+            finally:
+                if sampler.poll() is None:
+                    sampler.terminate()
+                    try:
+                        sampler.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        sampler.kill()
+    with samples.open() as raw:
+        if not next(raw, "").startswith("timestamp,") or not next(raw, "").strip():
+            raise RuntimeError("nvidia-smi 未輸出 GPU 樣本")
+
+
 def execute(step, args, destination):
     destination.mkdir()
     with (destination / "container.log").open("w") as log:
-        with monitor(step.name, start_gib=8) as load:
+        with monitor(step.name, start_gib=8) as load, monitor_gpu(destination):
             if step.round:
                 def pid():
                     return int(subprocess.check_output([
@@ -205,7 +231,7 @@ def main():
                 continue
             destination.mkdir()
             with (destination / "container.log").open("w") as log:
-                with monitor(destination.name, start_gib=18) as load:
+                with monitor(destination.name, start_gib=18) as load, monitor_gpu(destination):
                     subprocess.run(command_line, stdout=log, stderr=subprocess.STDOUT,
                                    check=True, timeout=1800)
             write_json(destination / "host-samples.json", load)
