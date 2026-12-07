@@ -24,6 +24,7 @@ run *models:
         esac; \
         docker run --rm "${gpu[@]}" -p 127.0.0.1:8888:8888 \
             -e SEGGPT_ORT_INTRA_OP_THREADS -e SEGGPT_ORT_INTER_OP_THREADS \
+            -e SEGGPT_MEMORY_EXPERIMENT \
             --mount "type=bind,src=$model_dir,dst=/models,readonly" "{{http_image}}" \
             seggpt-http --ep "$ep" /models "$@"
 

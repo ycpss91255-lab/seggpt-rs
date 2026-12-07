@@ -59,6 +59,9 @@ fi
 SEGGPT_ORT_INTRA_OP_THREADS=4 SEGGPT_ORT_INTER_OP_THREADS=2 run_recipe
 mapfile -t thread_args < "$DOCKER_CALLS"
 check run-forwards-ort-thread-env '-e SEGGPT_ORT_INTRA_OP_THREADS -e SEGGPT_ORT_INTER_OP_THREADS ' "${thread_args[*]} "
+SEGGPT_MEMORY_EXPERIMENT=no-cpu-arena run_recipe
+mapfile -t arena_args < "$DOCKER_CALLS"
+check run-forwards-no-cpu-arena '-e SEGGPT_MEMORY_EXPERIMENT ' "${arena_args[*]} "
 
 : > "$DOCKER_CALLS"
 status=0
