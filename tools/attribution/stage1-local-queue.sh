@@ -13,18 +13,27 @@ case "${1:-run}" in
         until [[ -s "$gpu_status" ]]; do sleep 5; done
         printf '階段二佇列結束，狀態 %s\n' "$(cat "$gpu_status")"
         ;;
+    phases)
+        trap 'printf "%s\n" "$?" > "$track/stage1.exit"' EXIT
+        ;;
     cleanup)
         if [[ ! -s "$gpu_status" ]] || [[ ! -s "$track/stage1.exit" ]]; then
             printf 'GPU 與階段一本機佇列都結束後才可清理\n' >&2
             exit 1
         fi
         ;;
-    *) printf '用法：bash %s [run|cleanup]\n' "$0" >&2; exit 2 ;;
+    *) printf '用法：bash %s [run|phases|cleanup]\n' "$0" >&2; exit 2 ;;
 esac
 
 # 與 desktop.py 使用相同的鎖，涵蓋所有本機階段一工作。
-exec 9> "$repo/.cache/i31-desktop.lock"
-flock 9
+lock="$repo/.cache/i31-desktop.lock"
+if [[ -n ${SEGGPT_I31_LOCK_FD:-} ]]; then
+    test "/proc/self/fd/$SEGGPT_I31_LOCK_FD" -ef "$lock"
+    flock "$SEGGPT_I31_LOCK_FD"
+else
+    exec 9>> "$lock"
+    flock 9
+fi
 while :; do
     active=$(docker ps -q)
     if [[ -z "$active" ]] &&

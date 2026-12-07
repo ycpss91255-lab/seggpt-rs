@@ -145,6 +145,41 @@ exec "{shutil.which('awk')}" "$@"
                     child.kill()
         self.assertEqual(stage_calls.read_text().splitlines(), ["build", "inventory", "scan", "cpu"])
 
+    def test_full_queue_passes_one_open_lock_to_each_phase_in_order(self):
+        sequence = SCRIPT.with_name("desktop-queue.sh")
+        self.assertTrue(sequence.is_file())
+        work, _, env = self.local_fixture()
+        repo = work / "repo"
+        scripts = repo / "tools/attribution"
+        scripts.mkdir(parents=True)
+        shutil.copyfile(sequence, scripts / sequence.name)
+        stages = work / "stages"
+        fake = """#!/bin/bash
+set -e
+lock="$PWD/.cache/i31-desktop.lock"
+test "/proc/self/fd/$SEGGPT_I31_LOCK_FD" -ef "$lock"
+if flock -n "$lock" true; then exit 3; fi
+printf '%s\n' "$*" >> "$I31_TEST_STAGES"
+"""
+        python = work / "python3"
+        python.write_text(fake)
+        python.chmod(0o755)
+        (scripts / QUEUE.name).write_text(fake)
+        for path in ("data/testset", "output/onnx", ".cache/i31-desktop-run/contexts"):
+            (work / path).mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(
+            ["bash", scripts / sequence.name],
+            env={**env, "I31_TEST_STAGES": str(stages)},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = stages.read_text().splitlines()
+        self.assertEqual(len(steps), 3)
+        self.assertTrue(steps[0].startswith("-m tools.attribution.desktop "))
+        self.assertIn("--resume", steps[0])
+        self.assertEqual(steps[1], "phases")
+        self.assertTrue(steps[2].startswith("-m tools.attribution.supplement_driver "))
+
     def test_build_uses_only_dedicated_builder_and_tags(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
