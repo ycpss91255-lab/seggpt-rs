@@ -254,8 +254,7 @@ fn loaded_model<'a, T>(
         .ok_or_else(|| HttpError::bad("服務未載入此模式與 prompt 數對應的模型"))
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut args = std::env::args().skip(1).peekable();
     let mut backend = None;
     loop {
@@ -286,6 +285,18 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     if configs.is_empty() {
         configs.push((Mode::Instance, 1));
     }
+    backend.configure_process();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(serve(backend, directory, configs))
+}
+
+async fn serve(
+    backend: RuntimeEp,
+    directory: String,
+    configs: Vec<(Mode, usize)>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let prepare = move |kind, count| -> Result<SegGpt, Box<dyn Error + Send + Sync>> {
         let mut model = backend.model(&directory);
         model.prepare(kind, count)?;

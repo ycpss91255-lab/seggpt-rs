@@ -129,7 +129,9 @@ fn run() -> Result<ExitCode> {
         eprintln!("{USAGE}");
         return Ok(ExitCode::from(2));
     }
-    if let Err(error) = infer(&args, backend.unwrap_or(RuntimeEp::Cuda), measure) {
+    let backend = backend.unwrap_or(RuntimeEp::Cuda);
+    backend.configure_process();
+    if let Err(error) = infer(&args, backend, measure) {
         eprintln!("{error}");
         return Ok(ExitCode::FAILURE);
     }
