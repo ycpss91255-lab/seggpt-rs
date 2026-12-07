@@ -15,7 +15,15 @@ run *models:
         gpu=(); ep=cpu; \
         case "${SEGGPT_HTTP_EP:-cpu}" in \
             cpu) ;; \
-            cuda) ep=cuda; gpu=(--gpus all) ;; \
+            cuda) \
+                ep=cuda; \
+                if [[ -v SEGGPT_HTTP_GPU_FLAGS ]]; then \
+                    read -r -a gpu <<< "$SEGGPT_HTTP_GPU_FLAGS"; \
+                elif [[ -e /dev/dxg ]]; then \
+                    gpu=(--device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro); \
+                else \
+                    gpu=(--gpus all); \
+                fi ;; \
             *) echo "SEGGPT_HTTP_EP 必須是 cpu 或 cuda" >&2; exit 2 ;; \
         esac; \
         docker run --rm "${gpu[@]}" -p 127.0.0.1:8888:8888 \
