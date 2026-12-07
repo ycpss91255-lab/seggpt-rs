@@ -6,13 +6,41 @@ use seggpt_rs::{
 use serde_json::{json, Value};
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const SIDE: usize = 448;
 const PROMPT_COUNTS: [usize; 4] = [1, 2, 4, 8];
+
+struct Benchmark {
+    warmup: usize,
+    samples: usize,
+    measure: bool,
+}
+
+impl Default for Benchmark {
+    fn default() -> Self {
+        Self {
+            warmup: 3,
+            samples: 10,
+            measure: false,
+        }
+    }
+}
+
+impl Benchmark {
+    fn counts(&self) -> Result<(usize, usize)> {
+        if self.measure {
+            return Ok((0, 1));
+        }
+        if self.samples == 0 || self.warmup.checked_add(self.samples).is_none() {
+            return Err("量測次數必須大於零，且總次數不得溢位".into());
+        }
+        Ok((self.warmup, self.samples))
+    }
+}
 
 struct Case {
     id: String,
@@ -120,6 +148,7 @@ enum Provider {
     CudaTf32,
     TensorRt,
     TensorRtOnly,
+    TensorRtContext,
     TensorRtFp16,
     TensorRtLayerNorm,
     TensorRtMixed,
@@ -138,6 +167,7 @@ fn parse_ep(name: &str) -> Result<Provider> {
         "cuda-tf32" => Ok(Provider::CudaTf32),
         "tensorrt" => Ok(Provider::TensorRt),
         "tensorrt-only" => Ok(Provider::TensorRtOnly),
+        "tensorrt-context" => Ok(Provider::TensorRtContext),
         "tensorrt-fp16" => Ok(Provider::TensorRtFp16),
         "tensorrt-fp16-layernorm" => Ok(Provider::TensorRtLayerNorm),
         "tensorrt-mixed" => Ok(Provider::TensorRtMixed),
@@ -188,8 +218,8 @@ fn tensorrt_provider(
 }
 
 fn resolve_model_path(kind: Provider, directory: Option<&Path>, n: usize) -> Result<PathBuf> {
-    if kind == Provider::TensorRtMixed && directory.is_none() {
-        return Err("tensorrt-mixed 需要 --model-dir".into());
+    if directory.is_none() && matches!(kind, Provider::TensorRtMixed | Provider::TensorRtContext) {
+        return Err("TensorRT EPContext 需要 --model-dir".into());
     }
     Ok(directory
         .unwrap_or_else(|| Path::new("/ws/output/onnx"))
@@ -207,6 +237,11 @@ fn create_session(
     let kind = parse_ep(provider)?;
     let providers = if kind == Provider::Cpu {
         Vec::new()
+    } else if kind == Provider::TensorRtContext {
+        vec![
+            ep::TensorRT::default().build().error_on_failure(),
+            cuda_provider(false, n).build().error_on_failure(),
+        ]
     } else if !matches!(kind, Provider::Cuda | Provider::CudaTf32) {
         let jetson_profile = std::env::var("SEGGPT_JETSON_TRT_PROFILE").ok();
         let (cache, options) =
@@ -256,15 +291,36 @@ fn create_session(
     Ok(session)
 }
 
-fn run_case(session: &mut Session, case: &Case, out: &Path, dump: bool) -> Result<()> {
-    const WARMUP: usize = 3;
-    const SAMPLES: usize = 10;
+fn checkpoint(marker: &str, next: &str) -> Result<()> {
+    println!("{marker}");
+    io::stdout().flush()?;
+    let mut command = String::new();
+    io::stdin().read_line(&mut command)?;
+    if command.trim() != next {
+        return Err(format!("RSS 取樣器未送出 {next}").into());
+    }
+    Ok(())
+}
+
+fn run_case(
+    session: &mut Session,
+    case: &Case,
+    out: &Path,
+    dump: bool,
+    benchmark: &Benchmark,
+) -> Result<()> {
+    let (warmup, samples) = benchmark.counts()?;
     let shape = [case.refs.len(), 3, 2 * SIDE, SIDE];
-    let mut session_ms = Vec::with_capacity(SAMPLES);
-    let mut end_to_end_ms = Vec::with_capacity(SAMPLES);
+    let mut session_ms = Vec::with_capacity(samples);
+    let mut end_to_end_ms = Vec::with_capacity(samples);
     let (width, height) = case.target.dimensions();
     println!("執行 {}", case.id);
-    for iteration in 0..WARMUP + SAMPLES {
+    if benchmark.measure {
+        checkpoint("IDLE", "RUN")?;
+        println!("INFER");
+        io::stdout().flush()?;
+    }
+    for iteration in 0..warmup + samples {
         let start = Instant::now();
         let prepared = Prepared::new(case);
         let images = TensorRef::from_array_view((shape, prepared.images.as_slice()))?;
@@ -277,11 +333,14 @@ fn run_case(session: &mut Session, case: &Case, out: &Path, dump: bool) -> Resul
             return Err(format!("pred 尺寸異常：{pred_shape:?}").into());
         }
         let mask = postprocess(pred, SIDE, SIDE, width as usize, height as usize);
-        if iteration >= WARMUP {
+        if iteration >= warmup {
             session_ms.push(elapsed);
             end_to_end_ms.push(start.elapsed().as_secs_f64() * 1000.0);
         }
-        if iteration + 1 == WARMUP + SAMPLES {
+        if benchmark.measure {
+            checkpoint("DONE", "EXIT")?;
+        }
+        if iteration + 1 == warmup + samples {
             fs::create_dir_all(out)?;
             image::save_buffer(
                 out.join("mask.png"),
@@ -313,9 +372,13 @@ fn main() -> Result<()> {
     let mut sweep = false;
     let mut model_dir = None;
     let mut engine_cache = None;
+    let mut benchmark = Benchmark::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dump-preproc" => dump = true,
+            "--measure" => benchmark.measure = true,
+            "--warmup" => benchmark.warmup = args.next().ok_or("--warmup 需要次數")?.parse()?,
+            "--samples" => benchmark.samples = args.next().ok_or("--samples 需要次數")?.parse()?,
             "--output" => out = Some(PathBuf::from(args.next().ok_or("--output 需要路徑")?)),
             "--ep" => provider = Some(args.next().ok_or("--ep 需要執行提供者")?),
             "--model-dir" => {
@@ -383,7 +446,12 @@ fn main() -> Result<()> {
         }
     }
 
+    if benchmark.measure && (provider.is_none() || cases.len() != 1) {
+        return Err("--measure 需要一個推論案例".into());
+    }
+
     if let Some(provider) = provider {
+        benchmark.counts()?;
         let environment = ort::init().build()?;
         let profile = std::env::var_os("SEGGPT_ORT_PROFILE_PREFIX").map(PathBuf::from);
         for n in PROMPT_COUNTS {
@@ -404,7 +472,7 @@ fn main() -> Result<()> {
             )?;
             for value in group {
                 let case = Case::load(data, value)?;
-                run_case(&mut session, &case, &out.join(&case.id), dump)?;
+                run_case(&mut session, &case, &out.join(&case.id), dump, &benchmark)?;
             }
             if profile.is_some() {
                 println!("ORT profile {}", session.end_profiling()?);
@@ -557,6 +625,34 @@ mod model_path_tests {
         assert_eq!(
             resolve_model_path(Provider::TensorRt, None, 1).unwrap(),
             Path::new("/ws/output/onnx/seggpt_n1.onnx")
+        );
+    }
+}
+
+#[cfg(test)]
+mod attribution_tests {
+    use super::{parse_ep, resolve_model_path, Benchmark, Path};
+
+    #[test]
+    fn desktop_counts_preserve_defaults_and_reject_empty_runs() {
+        let mut benchmark = Benchmark::default();
+        assert_eq!(benchmark.counts().unwrap(), (3, 10));
+        benchmark.warmup = 5;
+        benchmark.samples = 100;
+        assert_eq!(benchmark.counts().unwrap(), (5, 100));
+        benchmark.samples = 0;
+        assert!(benchmark.counts().is_err());
+        benchmark.measure = true;
+        assert_eq!(benchmark.counts().unwrap(), (0, 1));
+    }
+
+    #[test]
+    fn desktop_context_requires_an_explicit_context_model_directory() {
+        let provider = parse_ep("tensorrt-context").expect("應支援已預建的 EPContext");
+        assert!(resolve_model_path(provider, None, 4).is_err());
+        assert_eq!(
+            resolve_model_path(provider, Some(Path::new("/contexts")), 4).unwrap(),
+            Path::new("/contexts/seggpt_n4.onnx")
         );
     }
 }
