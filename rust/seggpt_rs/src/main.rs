@@ -218,8 +218,12 @@ fn tensorrt_provider(
 }
 
 fn resolve_model_path(kind: Provider, directory: Option<&Path>, n: usize) -> Result<PathBuf> {
-    if directory.is_none() && matches!(kind, Provider::TensorRtMixed | Provider::TensorRtContext) {
-        return Err("TensorRT EPContext 需要 --model-dir".into());
+    if directory.is_none() {
+        match kind {
+            Provider::TensorRtMixed => return Err("tensorrt-mixed 需要 --model-dir".into()),
+            Provider::TensorRtContext => return Err("tensorrt-context 需要 --model-dir".into()),
+            _ => {}
+        }
     }
     Ok(directory
         .unwrap_or_else(|| Path::new("/ws/output/onnx"))
@@ -648,6 +652,11 @@ mod attribution_tests {
 
     #[test]
     fn desktop_context_requires_an_explicit_context_model_directory() {
+        let unchanged = parse_ep("tensorrt-mixed").unwrap();
+        assert_eq!(
+            resolve_model_path(unchanged, None, 2).unwrap_err().to_string(),
+            "tensorrt-mixed 需要 --model-dir"
+        );
         let provider = parse_ep("tensorrt-context").expect("應支援已預建的 EPContext");
         assert!(resolve_model_path(provider, None, 4).is_err());
         assert_eq!(
