@@ -39,16 +39,26 @@ cd "$track"
 output="$track/output"
 
 local_ready() {
-    local active
-    active=$(docker ps -q) || return
-    if [[ -n "$active" ]]; then
-        printf '桌機已有執行中的容器，請待其結束\n' >&2
-        return 1
-    fi
-    if ! memory_ok; then
-        printf 'WSL MemAvailable 低於 6 GiB\n' >&2
-        return 1
-    fi
+    local active builder="buildx_buildkit_${name}0" reason previous=
+    while :; do
+        active=$(docker ps --format '{{.Names}}') || return
+        if grep -Fxq -- "$builder" <<< "$active"; then
+            docker buildx stop "$name" || return
+            active=$(docker ps --format '{{.Names}}') || return
+        fi
+        if [[ -n "$active" ]]; then
+            reason='等待其他容器結束'
+        elif ! memory_ok; then
+            reason='等待 WSL MemAvailable 達 6 GiB'
+        else
+            return 0
+        fi
+        if [[ "$reason" != "$previous" ]]; then
+            printf '%s\n' "$reason" >&2
+            previous=$reason
+        fi
+        sleep 5
+    done
 }
 
 memory_ok() {
@@ -94,11 +104,19 @@ local_build() {
             --driver-opt memory=16g,memory-swap=16g,cpu-shares=128,restart-policy=no \
             --buildkitd-config "$track/buildkitd.toml"
     fi
-    local_build_image --build-context "rust_src=$repo/rust" \
-        --build-arg CARGO_BUILD_JOBS=12 --target runtime \
-        -f "$repo/docker/Dockerfile" -t "$name:rust" "$repo/docker"
-    local_build_image -t "$name:trivy" \
-        -f "$repo/tools/deploy_quant/docker/Trivy.Dockerfile" "$repo/tools/deploy_quant/docker"
+    if docker image inspect "$name:rust" >/dev/null 2>&1; then
+        printf '沿用既有正式 Rust 映像\n'
+    else
+        local_build_image --build-context "rust_src=$repo/rust" \
+            --build-arg CARGO_BUILD_JOBS=12 --target runtime \
+            -f "$repo/docker/Dockerfile" -t "$name:rust" "$repo/docker"
+    fi
+    if docker image inspect "$name:trivy" >/dev/null 2>&1; then
+        printf '沿用既有 Trivy 映像\n'
+    else
+        local_build_image -t "$name:trivy" \
+            -f "$repo/tools/deploy_quant/docker/Trivy.Dockerfile" "$repo/tools/deploy_quant/docker"
+    fi
 }
 
 build() {

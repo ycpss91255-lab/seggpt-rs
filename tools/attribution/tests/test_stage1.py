@@ -24,8 +24,15 @@ from pathlib import Path
 args = sys.argv[1:]
 with open(os.environ["I31_TEST_CALLS"], "a") as f:
     f.write(json.dumps(args) + "\\n")
-if args == ["ps", "-q"]:
+if args == ["ps", "--format", "{{.Names}}"] and os.environ.get("I31_TEST_ACTIVE"):
+    state = Path(os.environ["I31_TEST_CALLS"]).with_suffix(".active")
+    if not state.exists():
+        print(os.environ["I31_TEST_ACTIVE"])
+        state.touch()
+elif args == ["ps", "-q"]:
     print(os.environ.get("I31_TEST_BUSY", ""), end="")
+elif args[:2] == ["image", "inspect"] and len(args) == 3:
+    sys.exit(0 if args[2] == os.environ.get("I31_TEST_BUILT") else 1)
 elif args[:2] == ["buildx", "inspect"]:
     sys.exit(0 if os.environ.get("I31_TEST_BUILDERS") else 1)
 elif args[:2] == ["buildx", "ls"] and os.environ.get("I31_TEST_BUILDERS"):
@@ -63,19 +70,35 @@ exec "{shutil.which('awk')}" "$@"
         self.assertEqual([call[call.index("-t") + 1] for _, call in builds],
                          ["seggpt-local-i31:rust", "seggpt-local-i31:trivy"])
         for index, call in builds:
-            self.assertEqual(commands[index - 1], ["ps", "-q"])
+            self.assertEqual(commands[index - 1], ["ps", "--format", "{{.Names}}"])
             self.assertEqual(call[call.index("--builder") + 1], "seggpt-local-i31")
             self.assertIn("seggpt.local=i31", call)
         self.assertEqual(commands.count(["buildx", "stop", "seggpt-local-i31"]), 2)
 
-    def test_local_build_refuses_active_container(self):
+    def test_local_build_waits_for_foreign_container(self):
         work, calls, env = self.local_fixture()
         result = subprocess.run(
             ["bash", SCRIPT, "--local", "build", work / "stage"],
-            env={**env, "I31_TEST_BUSY": "another-container"}, capture_output=True, text=True,
+            env={**env, "I31_TEST_ACTIVE": "another-container"}, capture_output=True, text=True,
         )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [["ps", "-q"]])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        self.assertEqual(commands[:2], [["ps", "--format", "{{.Names}}"]] * 2)
+        self.assertIn("等待其他容器", result.stderr)
+
+    def test_local_build_quiesces_own_builder_and_keeps_existing_rust_image(self):
+        work, calls, env = self.local_fixture()
+        result = subprocess.run(
+            ["bash", SCRIPT, "--local", "build", work / "stage"],
+            env={**env, "I31_TEST_ACTIVE": "buildx_buildkit_seggpt-local-i310",
+                 "I31_TEST_BUILT": "seggpt-local-i31:rust"},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        self.assertEqual(commands[1], ["buildx", "stop", "seggpt-local-i31"])
+        builds = [call[call.index("-t") + 1] for call in commands if call[:2] == ["buildx", "build"]]
+        self.assertEqual(builds, ["seggpt-local-i31:trivy"])
 
     def test_local_cleanup_checks_both_namespaces_and_preserves_artifacts(self):
         work, calls, env = self.local_fixture()
