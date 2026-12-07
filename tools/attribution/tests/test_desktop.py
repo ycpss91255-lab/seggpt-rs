@@ -28,6 +28,12 @@ class DesktopTest(unittest.TestCase):
                 self.assertIn("/usr/lib/wsl:/usr/lib/wsl:ro", command)
                 self.assertNotIn("--gpus", command)
                 self.assertIn(step.name, command)
+                self.assertTrue(step.name.startswith("seggpt-i31-desktop-"))
+                self.assertIn("seggpt.desktop=i31", command)
+                self.assertIn(
+                    "seggpt-i31-desktop:python" if step.language == "python"
+                    else "seggpt-i31-desktop:cli", command,
+                )
                 if step.round == 0:
                     self.assertIn("--samples", command)
                     self.assertIn("100", command)
@@ -49,4 +55,7 @@ class DesktopTest(unittest.TestCase):
         self.assertIn("--entrypoint", command)
         self.assertEqual(command[command.index("--entrypoint") + 1], "python3")
         self.assertIn("tools.attribution.prebuild_context", command)
+        self.assertIn("seggpt-i31-desktop:python", command)
+        self.assertIn("seggpt.desktop=i31", command)
+        self.assertIn("seggpt-i31-desktop-prebuild-n8", command)
         self.assertEqual(command[-3:], ["/models", "/contexts", "8"])

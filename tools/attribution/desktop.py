@@ -30,7 +30,7 @@ class Run:
 
     @property
     def name(self):
-        return f"seggpt-i31-{self.language}-{self.ep}-n{self.n}-r{self.round}"
+        return f"seggpt-i31-desktop-{self.language}-{self.ep}-n{self.n}-r{self.round}"
 
 
 def plan():
@@ -47,7 +47,7 @@ def container(name):
     return [
         "docker", "run", "--rm", "--runtime", "runc", "--name", name,
         "--device", "/dev/dxg", "-v", "/usr/lib/wsl:/usr/lib/wsl:ro",
-        "--network", "none",
+        "--network", "none", "--label", "seggpt.desktop=i31",
     ]
 
 
@@ -65,12 +65,12 @@ def command(step, data, models, contexts, output):
     if step.round:
         args.append("-i")
     if step.language == "python":
-        args.extend(["-e", "PYTHONPATH=/app:/opt/python", "seggpt-remote-i31:python",
+        args.extend(["-e", "PYTHONPATH=/app:/opt/python", "seggpt-i31-desktop:python",
                      "--models", model_dir, "--ep", step.ep, "--sweep", str(step.n)])
         if step.round:
             return args + ["--measure-case", f"sweep-n{step.n}"]
     else:
-        args.extend(["seggpt-remote-i31:cli", "--model-dir", model_dir, "--ep", step.ep,
+        args.extend(["seggpt-i31-desktop:cli", "--model-dir", model_dir, "--ep", step.ep,
                      "--sweep", "--n", str(step.n)])
         if step.round:
             return args + ["--measure", "--output", "/output"]
@@ -78,12 +78,12 @@ def command(step, data, models, contexts, output):
 
 
 def prebuild_command(n, models, contexts, output):
-    name = f"seggpt-i31-prebuild-n{n}"
+    name = f"seggpt-i31-desktop-prebuild-n{n}"
     return container(name) + [
         "-e", "NVIDIA_TF32_OVERRIDE=0", "-e", "PYTHONPATH=/repo:/opt/python",
         "-v", f"{ROOT}:/repo:ro", "-v", f"{models}:/models:ro",
         "-v", f"{contexts}:/contexts", "-v", f"{output}:/output",
-        "--entrypoint", "python3", "seggpt-remote-i31:python",
+        "--entrypoint", "python3", "seggpt-i31-desktop:python",
         "-m", "tools.attribution.prebuild_context", "/models", "/contexts", str(n),
     ]
 
@@ -177,7 +177,7 @@ def main():
 
     if args.prebuild:
         jobs = [
-            (None, args.output / f"seggpt-i31-prebuild-n{n}",
+            (None, args.output / f"seggpt-i31-desktop-prebuild-n{n}",
              prebuild_command(n, args.models, args.contexts, args.output))
             for n in COUNTS if args.n in (None, n)
         ]
