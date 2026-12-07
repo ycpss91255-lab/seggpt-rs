@@ -57,3 +57,25 @@ class PrebuildTest(unittest.TestCase):
             except TypeError as error:
                 self.fail(f"預建工具應接受正式 API 模型名稱：{error}")
             self.assertEqual(actual, context / "instance_n2_ctx.onnx")
+
+    def test_official_context_accepts_exported_instance_onnx(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from prebuild import export_context
+
+        with TemporaryDirectory() as folder:
+            context = Path(folder)
+            models = context / "models"
+            models.mkdir()
+            exported = models / "seggpt_n2.onnx"
+            exported.touch()
+
+            def create_session(model, *, sess_options, providers):
+                self.assertEqual(Path(model), exported)
+                trt = providers[0][1]
+                self.assertEqual(trt["trt_engine_cache_prefix"], "instance_n2")
+                Path(trt["trt_ep_context_file_path"]).write_text("context")
+                return Mock(get_providers=Mock(return_value=["TensorrtExecutionProvider"]))
+
+            actual = export_context(models, context, 2, create_session, None, model_prefix="instance")
+            self.assertEqual(actual.name, "instance_n2_ctx.onnx")

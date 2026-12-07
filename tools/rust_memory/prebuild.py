@@ -26,9 +26,13 @@ def export_context(models, context, n, session_factory, options, *, model_prefix
     suffix = "" if model_prefix == "seggpt" else "_ctx"
     actual = context / f"{stem}{suffix}.onnx"
     pending = context / f".{stem}.{uuid4().hex}.onnx"
+    source = models / f"{stem}.onnx"
+    exported = models / f"seggpt_n{n}.onnx"
+    if model_prefix == "instance" and not source.is_file() and exported.is_file():
+        source = exported
     try:
         session = session_factory(
-            str(models / f"{stem}.onnx"), sess_options=options,
+            str(source), sess_options=options,
             providers=providers_for(context, n, output=pending, model_prefix=model_prefix),
         )
         if session.get_providers()[0] != "TensorrtExecutionProvider":

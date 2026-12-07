@@ -3,7 +3,11 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 tools := "tools/deploy_quant"
 http_image := env_var_or_default("SEGGPT_HTTP_IMAGE", "seggpt-http:local")
 http_build_context := "--build-context rust_src=./rust"
+trt_context_image := env_var_or_default("SEGGPT_TRT_CONTEXT_IMAGE", "seggpt-trt-context:local")
 onnx_export_image := "seggpt-onnx-export:local"
+gpu_flags := ('if [[ -v SEGGPT_HTTP_GPU_FLAGS ]]; then read -r -a gpu <<< "$SEGGPT_HTTP_GPU_FLAGS"; ' +
+    'elif [[ -e /dev/dxg ]]; then gpu=(--device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro); ' +
+    'else gpu=(--gpus all); fi')
 
 [positional-arguments]
 build *flags:
@@ -15,20 +19,28 @@ run *models:
         gpu=(); ep=cpu; \
         case "${SEGGPT_HTTP_EP:-cpu}" in \
             cpu) ;; \
-            cuda) \
-                ep=cuda; \
-                if [[ -v SEGGPT_HTTP_GPU_FLAGS ]]; then \
-                    read -r -a gpu <<< "$SEGGPT_HTTP_GPU_FLAGS"; \
-                elif [[ -e /dev/dxg ]]; then \
-                    gpu=(--device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro); \
-                else \
-                    gpu=(--gpus all); \
-                fi ;; \
+            cuda) ep=cuda; {{gpu_flags}} ;; \
             *) echo "SEGGPT_HTTP_EP 必須是 cpu 或 cuda" >&2; exit 2 ;; \
         esac; \
         docker run --rm "${gpu[@]}" -p 127.0.0.1:8888:8888 \
             --mount "type=bind,src=$model_dir,dst=/models,readonly" "{{http_image}}" \
             seggpt-http --ep "$ep" /models "$@"
+
+[positional-arguments]
+trt-context-image *flags:
+    docker buildx build --load --target native -t "{{trt_context_image}}" {{http_build_context}} "$@" docker
+
+[positional-arguments]
+trt-context model_dir output_dir:
+    model_dir=$(realpath -e -- "$1"); mkdir -p -- "$2"; output_dir=$(realpath -e -- "$2"); \
+        [[ "$model_dir" != "$output_dir" ]] || { echo "模型與 EPContext 輸出須使用不同目錄" >&2; exit 2; }; \
+        {{gpu_flags}}; \
+        docker run --rm --network none "${gpu[@]}" \
+            --mount "type=bind,src=$model_dir,dst=/models,readonly" \
+            --mount "type=bind,src=$output_dir,dst=/context" \
+            --mount "type=bind,src=$PWD/tools/rust_memory,dst=/tools,readonly" \
+            -e NVIDIA_TF32_OVERRIDE=0 -e LD_LIBRARY_PATH=/usr/lib/wsl/lib:/native/ort:/native/cuda:/native/trt \
+            "{{trt_context_image}}" python /tools/prebuild.py /models /context --model-prefix instance
 
 [positional-arguments]
 test *flags:

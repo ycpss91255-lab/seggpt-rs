@@ -64,4 +64,19 @@ if [[ $status != 2 || -s "$DOCKER_CALLS" ]]; then
     failures=$((failures + 1))
 fi
 
+check trt-context-build-target 'docker buildx build --load --target native' "$(just --dry-run trt-context-image 2>&1 || true)"
+check trt-context-build-context '--build-context rust_src=./rust' "$(just --dry-run trt-context-image 2>&1 || true)"
+
+mkdir "$scratch/output"
+if just --justfile "$scratch/justfile" trt-context "$MODEL_DIR" "$scratch/output"; then
+    mapfile -t trt_args < "$DOCKER_CALLS"
+else
+    trt_args=()
+fi
+check trt-context-invocation "--device $scratch/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro " "${trt_args[*]} "
+check trt-context-input "src=$MODEL_DIR,dst=/models,readonly " "${trt_args[*]} "
+check trt-context-output "src=$scratch/output,dst=/context " "${trt_args[*]} "
+check trt-context-tf32 '-e NVIDIA_TF32_OVERRIDE=0 ' "${trt_args[*]} "
+check trt-context-python 'python /tools/prebuild.py /models /context --model-prefix instance ' "${trt_args[*]} "
+
 exit "$((failures != 0))"
