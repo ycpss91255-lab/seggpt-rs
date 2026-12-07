@@ -56,6 +56,10 @@ if grep -Eqx -- '--gpus|--device' "$DOCKER_CALLS"; then
     failures=$((failures + 1))
 fi
 
+SEGGPT_ORT_INTRA_OP_THREADS=4 SEGGPT_ORT_INTER_OP_THREADS=2 run_recipe
+mapfile -t thread_args < "$DOCKER_CALLS"
+check run-forwards-ort-thread-env '-e SEGGPT_ORT_INTRA_OP_THREADS -e SEGGPT_ORT_INTER_OP_THREADS ' "${thread_args[*]} "
+
 : > "$DOCKER_CALLS"
 status=0
 SEGGPT_HTTP_EP=invalid run_recipe || status=$?

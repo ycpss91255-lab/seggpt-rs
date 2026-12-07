@@ -348,3 +348,26 @@ async fn slow_upload_times_out_and_releases_admission() {
     let next = app.oneshot(multipart_request(&[])).await.unwrap();
     assert_eq!(next.status(), StatusCode::BAD_REQUEST);
 }
+#[test]
+fn http_ort_thread_options_are_optional() {
+    assert_eq!(
+        super::ort_thread_count("SEGGPT_ORT_INTRA_OP_THREADS", None),
+        Ok(None)
+    );
+    assert_eq!(
+        super::ort_thread_count("SEGGPT_ORT_INTER_OP_THREADS", None),
+        Ok(None)
+    );
+}
+
+#[test]
+fn http_parses_intra_and_inter_op_independently() {
+    assert_eq!(
+        super::ort_thread_count("SEGGPT_ORT_INTRA_OP_THREADS", Some("4")),
+        Ok(Some(4))
+    );
+    assert_eq!(
+        super::ort_thread_count("SEGGPT_ORT_INTER_OP_THREADS", Some("2")),
+        Ok(Some(2))
+    );
+}

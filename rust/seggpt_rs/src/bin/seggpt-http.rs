@@ -25,6 +25,8 @@ use tokio::{net::TcpListener, sync::Semaphore};
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
 const PIXEL_LIMIT: usize = 4 * 1024 * 1024;
 const CLASS_LIMIT: i64 = 32;
+const ORT_INTRA_THREADS: &str = "SEGGPT_ORT_INTRA_OP_THREADS";
+const ORT_INTER_THREADS: &str = "SEGGPT_ORT_INTER_OP_THREADS";
 type Backend = Box<dyn FnMut(Prompt) -> Result<Inference, HttpError> + Send>;
 
 #[derive(Clone)]
@@ -254,6 +256,27 @@ fn loaded_model<'a, T>(
         .ok_or_else(|| HttpError::bad("服務未載入此模式與 prompt 數對應的模型"))
 }
 
+fn ort_thread_count(name: &str, value: Option<&str>) -> Result<Option<usize>, String> {
+    value
+        .map(|value| {
+            value
+                .parse::<i32>()
+                .ok()
+                .filter(|&threads| threads > 0)
+                .map(|threads| threads as usize)
+                .ok_or_else(|| format!("{name} 必須是 1 到 {} 的整數", i32::MAX))
+        })
+        .transpose()
+}
+
+fn ort_threads_from_env(name: &str) -> Result<Option<usize>, String> {
+    match std::env::var(name) {
+        Ok(value) => ort_thread_count(name, Some(&value)),
+        Err(std::env::VarError::NotPresent) => ort_thread_count(name, None),
+        Err(error) => Err(format!("{name}：{error}")),
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut args = std::env::args().skip(1).peekable();
     let mut backend = None;
@@ -297,8 +320,12 @@ async fn serve(
     directory: String,
     configs: Vec<(Mode, usize)>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let intra_threads = ort_threads_from_env(ORT_INTRA_THREADS)?;
+    let inter_threads = ort_threads_from_env(ORT_INTER_THREADS)?;
     let prepare = move |kind, count| -> Result<SegGpt, Box<dyn Error + Send + Sync>> {
-        let mut model = backend.model(&directory);
+        let mut model = backend
+            .model(&directory)
+            .with_ort_threads(intra_threads, inter_threads);
         model.prepare(kind, count)?;
         Ok(model)
     };

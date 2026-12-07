@@ -49,6 +49,8 @@ pub fn cuda_provider(tf32: bool, n: usize) -> ep::CUDA {
 pub struct SegGpt {
     directory: PathBuf,
     backend: Backend,
+    intra_threads: Option<usize>,
+    inter_threads: Option<usize>,
     session: Option<(Mode, usize, Session)>,
 }
 
@@ -65,6 +67,8 @@ impl SegGpt {
         Self {
             directory: directory.as_ref().to_owned(),
             backend: Backend::Cuda,
+            intra_threads: None,
+            inter_threads: None,
             session: None,
         }
     }
@@ -89,6 +93,16 @@ impl SegGpt {
     /// 在接收推論前載入指定模型，並完成 session 載入後的記憶體回收。
     pub fn prepare(&mut self, mode: Mode, n: usize) -> Result<()> {
         self.session(mode, n).map(|_| ())
+    }
+
+    /// 設定後續 session 的 ORT 執行緒數。設定 inter-op 時同時啟用平行圖執行。
+    pub fn with_ort_threads(mut self, intra: Option<usize>, inter: Option<usize>) -> Self {
+        if (self.intra_threads, self.inter_threads) != (intra, inter) {
+            self.session = None;
+            self.intra_threads = intra;
+            self.inter_threads = inter;
+        }
+        self
     }
 
     /// 輸入影像為 HWC RGB，輸入遮罩為 CHW 或 HW。每次推論獨立處理 prompt。
@@ -145,6 +159,17 @@ impl SegGpt {
             let environment = environment()?;
             let memory = MemoryExperiment::from_env()?;
             let mut builder = memory.configure(Session::builder(&environment)?)?;
+            if let Some(threads) = self.intra_threads {
+                builder = builder
+                    .with_intra_threads(threads)
+                    .map_err(|error| error.to_string())?;
+            }
+            if let Some(threads) = self.inter_threads {
+                builder = builder
+                    .with_parallel_execution(true)
+                    .and_then(|builder| builder.with_inter_threads(threads))
+                    .map_err(|error| error.to_string())?;
+            }
             if self.backend != Backend::Cpu {
                 let cuda = cuda_provider(false, n).build().error_on_failure();
                 let providers = if self.backend == Backend::TensorRtContext {
