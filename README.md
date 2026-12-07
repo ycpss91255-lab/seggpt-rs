@@ -8,7 +8,7 @@ SegGPT segments a target image using one or more reference images and their mask
 
 ## Quick Start
 
-On Linux x86-64, install Docker with Buildx, `just`, and `curl`. The quick start uses CPU. In a checkout of this repository, set `SEGGPT_WORKSPACE` to a workspace containing the checkout, `output/i39/models/instance_n2.onnx`, and the hmbb PNGs in `data/testset`. The example uses two reference pairs.
+On Linux x86-64, install Docker with Buildx, `just`, and `curl`. The quick start uses CPU. In a checkout of this repository, set `SEGGPT_WORKSPACE` to a workspace containing the checkout, `output/onnx/seggpt_n2.onnx`, and the hmbb PNGs in `data/testset`. The example uses two reference pairs.
 
 ```bash
 export SEGGPT_WORKSPACE=/path/to/workspace
@@ -18,8 +18,8 @@ If you need to generate those inputs, put `seggpt_vit_large.pth` in `model/` and
 
 ```bash
 just onnx-export-image
+just onnx-export "$SEGGPT_WORKSPACE/model" "$SEGGPT_WORKSPACE/output"
 just --justfile tools/spike/justfile onnx-build-image
-just --justfile rust/justfile api-model instance 2
 just --justfile tools/spike/justfile onnx-testset
 ```
 
@@ -30,7 +30,7 @@ Build the x86-64 image, run the CPU tests, then start the HTTP service.
 ```bash
 just build
 just test
-MODEL_DIR="$SEGGPT_WORKSPACE/output/i39/models" just run instance 2
+MODEL_DIR="$SEGGPT_WORKSPACE/output/onnx" just run instance 2
 ```
 
 In another terminal, use the same workspace path and send the hmbb request. Wait for `/healthz` to return `{"status":"ok"}` before submitting it.
@@ -46,9 +46,9 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
     -o http-mask.json
 ```
 
-The response is saved to `http-mask.json`. With no model arguments, `just run` loads `instance_n1.onnx`. For request fields, TensorRT EP context startup, and CLI pixel comparison, see the HTTP API guide. [HTTP API](doc/rust-http.md)
+The response is saved to `http-mask.json`. With no model arguments, `just run` loads the Instance N=1 model. For request fields, TensorRT EP context startup, and CLI pixel comparison, see the HTTP API guide. [HTTP API](doc/rust-http.md)
 
-`docker/` defines the SegGPT HTTP image. `just run` passes `--ep cpu` by default. Set `SEGGPT_HTTP_EP=cuda` to use CUDA on a host with NVIDIA container support. [Base-managed Docker image guide (Traditional Chinese)](docker/README.md)
+`docker/` defines the SegGPT HTTP image. `just run` passes `--ep cpu` by default. Set `SEGGPT_HTTP_EP=cuda` to enable CUDA. On WSL2, `just run` detects `/dev/dxg` and mounts `/usr/lib/wsl` read-only. On other hosts it uses `--gpus all`. Set `SEGGPT_HTTP_GPU_FLAGS` to override the Docker GPU arguments. [WSL2 and TensorRT setup](doc/rust-http.md#tensorrt-epcontext) · [Base-managed Docker image guide (Traditional Chinese)](docker/README.md)
 
 ## CPU mode
 

@@ -8,7 +8,7 @@ SegGPT は 1 組以上の参照画像とマスクを使って対象画像をセ�
 
 ## クイックスタート
 
-Linux x86-64 では Docker（Buildx を含む）、`just`、`curl` が必要です。この手順では CPU を使用します。`SEGGPT_WORKSPACE` にクローン先を含む作業ディレクトリを指定し、`output/i39/models/instance_n2.onnx` と `data/testset` 内の hmbb PNG を用意します。この例では参照画像とマスクを 2 組使います。
+Linux x86-64 では Docker（Buildx を含む）、`just`、`curl` が必要です。この手順では CPU を使用します。`SEGGPT_WORKSPACE` にクローン先を含む作業ディレクトリを指定し、`output/onnx/seggpt_n2.onnx` と `data/testset` 内の hmbb PNG を用意します。この例では参照画像とマスクを 2 組使います。
 
 ```bash
 export SEGGPT_WORKSPACE=/path/to/workspace
@@ -18,8 +18,8 @@ export SEGGPT_WORKSPACE=/path/to/workspace
 
 ```bash
 just onnx-export-image
+just onnx-export "$SEGGPT_WORKSPACE/model" "$SEGGPT_WORKSPACE/output"
 just --justfile tools/spike/justfile onnx-build-image
-just --justfile rust/justfile api-model instance 2
 just --justfile tools/spike/justfile onnx-testset
 ```
 
@@ -30,7 +30,7 @@ x86-64 イメージをビルドし、CPU テストを実行してから、HTTP �
 ```bash
 just build
 just test
-MODEL_DIR="$SEGGPT_WORKSPACE/output/i39/models" just run instance 2
+MODEL_DIR="$SEGGPT_WORKSPACE/output/onnx" just run instance 2
 ```
 
 別の端末で同じ作業ディレクトリを指定します。`/healthz` が `{"status":"ok"}` を返したら、hmbb のリクエストを送信します。
@@ -46,9 +46,9 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
     -o http-mask.json
 ```
 
-レスポンスは `http-mask.json` に保存されます。モデルの引数を省略すると、`just run` は `instance_n1.onnx` を読み込みます。リクエストの項目、TensorRT EP context の起動方法、CLI とのピクセル単位の比較は HTTP API ガイドを参照してください。 [HTTP API](rust-http.md)
+レスポンスは `http-mask.json` に保存されます。モデルの引数を省略すると、`just run` は Instance N=1 モデルを読み込みます。リクエストの項目、TensorRT EP context の起動方法、CLI とのピクセル単位の比較は HTTP API ガイドを参照してください。 [HTTP API](rust-http.md)
 
-SegGPT の HTTP イメージは `docker/` で定義されています。`just run` は既定で `--ep cpu` を渡します。NVIDIA コンテナ対応ホストでは `SEGGPT_HTTP_EP=cuda` で CUDA を使用できます。 [Docker イメージガイド（繁体字中国語）](../docker/README.md)
+SegGPT の HTTP イメージは `docker/` で定義されています。`just run` は既定で `--ep cpu` を渡します。`SEGGPT_HTTP_EP=cuda` を指定すると CUDA を使えます。WSL2 では `just run` が `/dev/dxg` を検出し、`/usr/lib/wsl` を読み取り専用でマウントします。それ以外のホストでは `--gpus all` を使います。Docker の GPU 引数は `SEGGPT_HTTP_GPU_FLAGS` で上書きできます。 [WSL2 と TensorRT の設定](rust-http.md#tensorrt-epcontext) · [Docker イメージガイド（繁体字中国語）](../docker/README.md)
 
 ## CPU モード
 

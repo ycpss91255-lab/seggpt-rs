@@ -8,7 +8,7 @@ just onnx-export-image
 just onnx-export "$SEGGPT_WORKSPACE/model" "$SEGGPT_WORKSPACE/output/rebuilt"
 ```
 
-產物是 `output/rebuilt/onnx/seggpt_n1.onnx` 和 `seggpt_n2.onnx`，每份約 1.4 GiB。每份圖固定 instance 模式與 prompt 數量。匯出完成後才發布對應檔案。Rust HTTP API 按 `instance_n1.onnx`、`instance_n2.onnx` 的檔名載入，可用 `just -f rust/justfile api-model instance 2` 直接產生 `output/i39/models/instance_n2.onnx`。
+產物是 `output/rebuilt/onnx/seggpt_n1.onnx` 和 `seggpt_n2.onnx`，每份約 1.4 GiB。每份圖固定 instance 模式與 prompt 數量。匯出完成後才發布對應檔案。Rust HTTP 與 CLI 可直接載入匯出檔。若模型目錄也有對應的 `instance_nN.onnx`，優先使用該檔。
 
 FP32 golden 使用 `data/testset/cases.json` 與它引用的 PNG。需要重建測試集時，先將 `DAVIS-2017-trainval-480p.zip` 放到 `data/davis/`，再執行以下兩個 `tools/spike` recipes。
 

@@ -8,7 +8,7 @@ SegGPT 使用一組以上的參考影像與遮罩來分割目標影像。將 BAA
 
 ## 快速開始
 
-Linux x86-64 需要 Docker（含 Buildx）、`just` 和 `curl`。快速開始使用 CPU。將 `SEGGPT_WORKSPACE` 設成包含 clone 的工作區，並備妥 `output/i39/models/instance_n2.onnx` 和 `data/testset` 下的 hmbb PNG。範例使用兩組參考影像與遮罩。
+Linux x86-64 需要 Docker（含 Buildx）、`just` 和 `curl`。快速開始使用 CPU。將 `SEGGPT_WORKSPACE` 設成包含 clone 的工作區，並備妥 `output/onnx/seggpt_n2.onnx` 和 `data/testset` 下的 hmbb PNG。範例使用兩組參考影像與遮罩。
 
 ```bash
 export SEGGPT_WORKSPACE=/path/to/workspace
@@ -18,8 +18,8 @@ export SEGGPT_WORKSPACE=/path/to/workspace
 
 ```bash
 just onnx-export-image
+just onnx-export "$SEGGPT_WORKSPACE/model" "$SEGGPT_WORKSPACE/output"
 just --justfile tools/spike/justfile onnx-build-image
-just --justfile rust/justfile api-model instance 2
 just --justfile tools/spike/justfile onnx-testset
 ```
 
@@ -30,7 +30,7 @@ just --justfile tools/spike/justfile onnx-testset
 ```bash
 just build
 just test
-MODEL_DIR="$SEGGPT_WORKSPACE/output/i39/models" just run instance 2
+MODEL_DIR="$SEGGPT_WORKSPACE/output/onnx" just run instance 2
 ```
 
 在另一個終端機使用相同的工作區路徑。等 `/healthz` 回傳 `{"status":"ok"}` 後，再送出 hmbb 請求。
@@ -46,9 +46,9 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
     -o http-mask.json
 ```
 
-回應會寫入 `http-mask.json`。未指定模型組合時，`just run` 預設載入 `instance_n1.onnx`。HTTP API 文件包含請求欄位、TensorRT EP context 啟動方式和 CLI 逐像素比對。 [HTTP API](rust-http.md)
+回應會寫入 `http-mask.json`。未指定模型組合時，`just run` 預設載入 Instance N=1 模型。HTTP API 文件包含請求欄位、TensorRT EP context 啟動方式和 CLI 逐像素比對。 [HTTP API](rust-http.md)
 
-SegGPT HTTP 映像由 `docker/` 定義。`just run` 預設傳入 `--ep cpu`。在支援 NVIDIA 容器的主機上可設定 `SEGGPT_HTTP_EP=cuda` 啟用 CUDA。 [base Docker 映像指南](../docker/README.md)
+SegGPT HTTP 映像由 `docker/` 定義。`just run` 預設傳入 `--ep cpu`。設定 `SEGGPT_HTTP_EP=cuda` 啟用 CUDA。在 WSL2 上，`just run` 會偵測 `/dev/dxg`，並唯讀掛載 `/usr/lib/wsl`。其他主機使用 `--gpus all`。可用 `SEGGPT_HTTP_GPU_FLAGS` 覆寫 Docker GPU 參數。 [WSL2 與 TensorRT 設定](rust-http.md#tensorrt-epcontext) · [base Docker 映像指南](../docker/README.md)
 
 ## CPU 模式
 

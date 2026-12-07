@@ -8,7 +8,7 @@ SegGPT 使用一组或多组参考图像和掩码分割目标图像。按模式�
 
 ## 快速开始
 
-Linux x86-64 需要 Docker（含 Buildx）、`just` 和 `curl`。快速开始使用 CPU。将 `SEGGPT_WORKSPACE` 设为包含克隆目录的工作区，并准备好 `output/i39/models/instance_n2.onnx` 和 `data/testset` 下的 hmbb PNG。示例使用两组参考图像和掩码。
+Linux x86-64 需要 Docker（含 Buildx）、`just` 和 `curl`。快速开始使用 CPU。将 `SEGGPT_WORKSPACE` 设为包含克隆目录的工作区，并准备好 `output/onnx/seggpt_n2.onnx` 和 `data/testset` 下的 hmbb PNG。示例使用两组参考图像和掩码。
 
 ```bash
 export SEGGPT_WORKSPACE=/path/to/workspace
@@ -18,8 +18,8 @@ export SEGGPT_WORKSPACE=/path/to/workspace
 
 ```bash
 just onnx-export-image
+just onnx-export "$SEGGPT_WORKSPACE/model" "$SEGGPT_WORKSPACE/output"
 just --justfile tools/spike/justfile onnx-build-image
-just --justfile rust/justfile api-model instance 2
 just --justfile tools/spike/justfile onnx-testset
 ```
 
@@ -30,7 +30,7 @@ just --justfile tools/spike/justfile onnx-testset
 ```bash
 just build
 just test
-MODEL_DIR="$SEGGPT_WORKSPACE/output/i39/models" just run instance 2
+MODEL_DIR="$SEGGPT_WORKSPACE/output/onnx" just run instance 2
 ```
 
 在另一个终端使用相同的工作区路径。等 `/healthz` 返回 `{"status":"ok"}` 后，再发送 hmbb 请求。
@@ -46,9 +46,9 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:8888/infer \
     -o http-mask.json
 ```
 
-响应写入 `http-mask.json`。省略模型组合时，`just run` 默认加载 `instance_n1.onnx`。HTTP API 文档包含请求字段、TensorRT EP context 启动方式和 CLI 逐像素比对。 [HTTP API](rust-http.md)
+响应写入 `http-mask.json`。省略模型组合时，`just run` 默认加载 Instance N=1 模型。HTTP API 文档包含请求字段、TensorRT EP context 启动方式和 CLI 逐像素比对。 [HTTP API](rust-http.md)
 
-SegGPT HTTP 镜像由 `docker/` 定义。`just run` 默认传入 `--ep cpu`。在支持 NVIDIA 容器的主机上可设置 `SEGGPT_HTTP_EP=cuda` 启用 CUDA。 [base Docker 镜像指南（繁体中文）](../docker/README.md)
+SegGPT HTTP 镜像由 `docker/` 定义。`just run` 默认传入 `--ep cpu`。设置 `SEGGPT_HTTP_EP=cuda` 启用 CUDA。在 WSL2 上，`just run` 会检测 `/dev/dxg`，并以只读方式挂载 `/usr/lib/wsl`。其他主机使用 `--gpus all`。可用 `SEGGPT_HTTP_GPU_FLAGS` 覆盖 Docker GPU 参数。 [WSL2 和 TensorRT 设置](rust-http.md#tensorrt-epcontext) · [base Docker 镜像指南（繁体中文）](../docker/README.md)
 
 ## CPU 模式
 
