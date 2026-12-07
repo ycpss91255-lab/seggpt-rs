@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -8,9 +9,142 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "tools/attribution/stage1.sh"
+QUEUE = SCRIPT.with_name("stage1-local-queue.sh")
 
 
 class StageOneTest(unittest.TestCase):
+    def local_fixture(self):
+        temp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.addCleanup(temp.cleanup)
+        work = Path(temp.name)
+        docker = work / "docker"
+        docker.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with open(os.environ["I31_TEST_CALLS"], "a") as f:
+    f.write(json.dumps(args) + "\\n")
+if args == ["ps", "-q"]:
+    print(os.environ.get("I31_TEST_BUSY", ""), end="")
+elif args[:2] == ["buildx", "inspect"]:
+    sys.exit(0 if os.environ.get("I31_TEST_BUILDERS") else 1)
+elif args[:2] == ["buildx", "ls"] and os.environ.get("I31_TEST_BUILDERS"):
+    print("seggpt-local-i31*\\nseggpt-i31-desktop\\nneighbor")
+elif args[:2] == ["image", "ls"]:
+    print("seggpt-local-i31:rust\\nseggpt-i31-desktop:python\\nneighbor:latest")
+elif args[:2] == ["image", "save"]:
+    Path(args[3]).touch()
+""")
+        docker.chmod(0o755)
+        awk = work / "awk"
+        awk.write_text(f"""#!/bin/bash
+if [[ "$2" == /proc/meminfo ]]; then
+    exit "${{I31_TEST_MEMORY_STATUS:-0}}"
+fi
+exec "{shutil.which('awk')}" "$@"
+""")
+        awk.chmod(0o755)
+        calls = work / "docker-calls.jsonl"
+        env = {
+            **os.environ, "PATH": f"{work}:{os.environ['PATH']}",
+            "I31_TEST_CALLS": str(calls), "SEGGPT_I31_WORKSPACE": str(work),
+        }
+        return work, calls, env
+
+    def test_local_build_reuses_desktop_images_and_serializes_builder(self):
+        work, calls, env = self.local_fixture()
+        result = subprocess.run(
+            ["bash", SCRIPT, "--local", "build", work / "stage"], env=env,
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        builds = [(i, call) for i, call in enumerate(commands) if call[:2] == ["buildx", "build"]]
+        self.assertEqual([call[call.index("-t") + 1] for _, call in builds],
+                         ["seggpt-local-i31:rust", "seggpt-local-i31:trivy"])
+        for index, call in builds:
+            self.assertEqual(commands[index - 1], ["ps", "-q"])
+            self.assertEqual(call[call.index("--builder") + 1], "seggpt-local-i31")
+            self.assertIn("seggpt.local=i31", call)
+        self.assertEqual(commands.count(["buildx", "stop", "seggpt-local-i31"]), 2)
+
+    def test_local_build_refuses_active_container(self):
+        work, calls, env = self.local_fixture()
+        result = subprocess.run(
+            ["bash", SCRIPT, "--local", "build", work / "stage"],
+            env={**env, "I31_TEST_BUSY": "another-container"}, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [["ps", "-q"]])
+
+    def test_local_cleanup_checks_both_namespaces_and_preserves_artifacts(self):
+        work, calls, env = self.local_fixture()
+        stage = work / "stage"
+        stage.mkdir()
+        evidence = stage / "accuracy.json"
+        evidence.write_text("{}")
+        result = subprocess.run(
+            ["bash", SCRIPT, "--local", "cleanup", stage],
+            env={**env, "I31_TEST_BUILDERS": "1"},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        for tag in ("seggpt-local-i31:rust", "seggpt-i31-desktop:python"):
+            self.assertIn(["image", "rm", tag], commands)
+        self.assertNotIn(["image", "rm", "neighbor:latest"], commands)
+        for builder in ("seggpt-local-i31", "seggpt-i31-desktop"):
+            self.assertIn(["buildx", "rm", builder], commands)
+        self.assertNotIn(["buildx", "rm", "neighbor"], commands)
+        self.assertFalse(any("prune" in call for call in commands))
+        self.assertIn("label=seggpt.local=i31", result.stdout)
+        self.assertIn("label=seggpt.desktop=i31", result.stdout)
+        self.assertEqual(evidence.read_text(), "{}")
+
+    def test_local_scan_nices_trivy_in_container_and_reuses_desktop_python(self):
+        work, calls, env = self.local_fixture()
+        result = subprocess.run(
+            ["bash", SCRIPT, "--local", "scan", work / "stage"], env=env,
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        scan_calls = [call for call in commands if "seggpt-local-i31:trivy" in call]
+        self.assertEqual(len(scan_calls), 4)
+        for call in scan_calls:
+            self.assertEqual(call[call.index("--entrypoint") + 1], "nice")
+            self.assertEqual(call[call.index("seggpt-local-i31:trivy") + 1:][:3], ["-n", "10", "trivy"])
+        self.assertEqual([call[-1] for call in commands if call[:2] == ["image", "save"]],
+                         ["seggpt-i31-desktop:python", "seggpt-local-i31:rust"])
+
+    def test_local_queue_waits_for_gpu_exit_then_runs_stages_in_order(self):
+        self.assertTrue(QUEUE.is_file())
+        work, _, env = self.local_fixture()
+        scripts = work / "tools/attribution"
+        scripts.mkdir(parents=True)
+        shutil.copyfile(QUEUE, scripts / QUEUE.name)
+        stage_calls = work / "stage-calls"
+        (scripts / "stage1.sh").write_text(
+            '#!/bin/bash\nprintf "%s\\n" "$2" >> "$I31_TEST_STAGES"\n'
+        )
+        status = work / ".cache/i31-desktop-run/measure.exit"
+        status.parent.mkdir(parents=True)
+        with subprocess.Popen(
+            ["bash", scripts / QUEUE.name],
+            env={**env, "I31_TEST_STAGES": str(stage_calls)},
+            stdout=subprocess.DEVNULL,
+        ) as child:
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    child.wait(timeout=0.3)
+                self.assertFalse(stage_calls.exists())
+                status.write_text("0\n")
+                self.assertEqual(child.wait(timeout=8), 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        self.assertEqual(stage_calls.read_text().splitlines(), ["build", "inventory", "scan", "cpu"])
+
     def test_build_uses_only_dedicated_builder_and_tags(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
