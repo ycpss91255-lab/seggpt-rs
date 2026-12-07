@@ -20,10 +20,14 @@ class ReportTest(unittest.TestCase):
             ]
             scan = {"Results": [{"Class": "os-pkgs", "Vulnerabilities": records}]}
             (output / "trivy-python.json").write_text(json.dumps(scan))
+            (output / "python-native.txt").write_text(
+                "a  /opt/seggpt/ort/libonnxruntime.so.1\n"
+                "b  /opt/seggpt/cuda/libcudnn.so.9\n",
+            )
             (output / "python-pip-list.json").write_text('[{"name":"numpy"}]')
             self.assertEqual(report.deployment(output, "python"), {
                 "image_id": "sha256:image", "size_bytes": 123, "layers": [layer],
-                "dependencies": {"distributions": 1},
+                "dependencies": {"distributions": 1, "native_files": {"ort": 1, "cuda": 1}},
                 "scan": {"cves": 1, "advisories": 2,
                          "severity": {"high": 1, "medium": 1}, "classes": ["os-pkgs"]},
             })
@@ -38,5 +42,5 @@ class ReportTest(unittest.TestCase):
             )
             self.assertEqual(report.deployment(output, "rust"), {
                 "image_id": "sha256:rust", "size_bytes": 234, "layers": [],
-                "dependencies": {"normal_crates": 1}, "scan": None,
+                "dependencies": {"normal_crates": 1, "native_files": None}, "scan": None,
             })

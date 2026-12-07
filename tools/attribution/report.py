@@ -1,5 +1,6 @@
 """彙整兩種部署映像的盤點與掃描結果。"""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 
@@ -15,6 +16,13 @@ def deployment(output, implementation):
     else:
         listing = (output / "rust-cargo-tree.txt").read_text().splitlines()
         dependencies = {"normal_crates": crate_count("\n".join(listing[1:]))}
+
+    manifest = output / f"{implementation}-native.txt"
+    dependencies["native_files"] = None
+    if manifest.exists():
+        filenames = (Path(line.split(maxsplit=1)[1]).relative_to("/opt/seggpt")
+                     for line in manifest.read_text().splitlines())
+        dependencies["native_files"] = dict(Counter(path.parts[0] for path in filenames))
 
     scan_path = output / f"trivy-{implementation}.json"
     scan = None
