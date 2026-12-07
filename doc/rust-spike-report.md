@@ -85,9 +85,8 @@ N=1 與 N=2 的正式外置 engine 合計約 3.05 GB，部署時須匹配目標 
 
 ## 收益歸因
 
-Python 也能透過 ONNX 採用 ORT CUDA 或 TensorRT，並在 session 建立後以 glibc 的 `malloc_trim(0)` 回收 allocator 已釋放但仍駐留的頁面。同為 ORT CUDA FP32 時，N=1 的 Python／Rust `session.run` 中位數相近，分別為 113.43／113.77 ms。穩態推論延遲隨引擎與精度配置而變。Python＋ORT CUDA 的 allocator 配對重測中，原 allocator 的冷啟動為 11.25 s，加 trim 後閒置 RSS 為 552.8 MiB。正式 Rust CUDA 的冷啟動為 10.69 s，使用另一個映像，兩者差距包含映像和函式庫差異。Python＋ORT 的部署映像大小與 CVE 均未量測。[桌機推論延遲](#桌機推論延遲)、[allocator 配對與正式映像重測](rust-memory.md)
-
-Rust 部署可移除 Python runtime 與 pip 依賴，以單一應用執行檔交付，並由 Rust 在應用層提供記憶體安全保證。ORT 與 GPU provider 的原生函式庫仍隨映像交付，模型及 engine 另行掛載。[Rust runtime](rust-runtime.md)、[正式映像重測](rust-memory.md)
+- Rust 應用的交付形式、語言層記憶體安全，以及同引擎、同 allocator 下的應用端到端與 ORT session 對照。 [Rust 應用與部署的貢獻](benefits-rust.md)
+- Python 也可採用的 ORT、CUDA-TF32、TensorRT EPContext、glibc 回收與外部權重。 [推論引擎與載入策略的貢獻](benefits-engine.md)
 
 ## 阻礙與處理
 
