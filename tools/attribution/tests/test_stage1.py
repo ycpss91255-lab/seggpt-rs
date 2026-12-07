@@ -32,7 +32,7 @@ if args == ["ps", "--format", "{{.Names}}"] and os.environ.get("I31_TEST_ACTIVE"
 elif args == ["ps", "-q"]:
     print(os.environ.get("I31_TEST_BUSY", ""), end="")
 elif args[:2] == ["image", "inspect"] and len(args) == 3:
-    sys.exit(0 if args[2] == os.environ.get("I31_TEST_BUILT") else 1)
+    sys.exit(0 if args[2] in os.environ.get("I31_TEST_BUILT", "").split(",") else 1)
 elif args[:2] == ["buildx", "inspect"]:
     sys.exit(0 if os.environ.get("I31_TEST_BUILDERS") else 1)
 elif args[:2] == ["buildx", "ls"] and os.environ.get("I31_TEST_BUILDERS"):
@@ -41,6 +41,10 @@ elif args[:2] == ["image", "ls"]:
     print("seggpt-local-i31:rust\\nseggpt-i31-desktop:python\\nneighbor:latest")
 elif args[:2] == ["image", "save"]:
     Path(args[3]).touch()
+elif args[:1] == ["run"] and "--cpus" in args:
+    if int(args[args.index("--cpus") + 1]) > int(os.environ.get("I31_TEST_CPU_CAP", "64")):
+        print("CPU request exceeds the daemon limit", file=sys.stderr)
+        sys.exit(125)
 """)
         docker.chmod(0o755)
         awk = work / "awk"
@@ -74,6 +78,24 @@ exec "{shutil.which('awk')}" "$@"
             self.assertEqual(call[call.index("--builder") + 1], "seggpt-local-i31")
             self.assertIn("seggpt.local=i31", call)
         self.assertEqual(commands.count(["buildx", "stop", "seggpt-local-i31"]), 2)
+        self.assertIn("CARGO_BUILD_JOBS=12", builds[0][1])
+        builder, = [call for call in commands if call[:2] == ["buildx", "create"]]
+        self.assertFalse(any("cpu-quota=" in arg or "cpu-period=" in arg for arg in builder))
+
+    def test_local_inventory_runs_without_remote_cpu_quota_on_32_cpu_daemon(self):
+        work, calls, env = self.local_fixture()
+        result = subprocess.run(
+            ["bash", SCRIPT, "--local", "inventory", work / "stage"],
+            env={**env, "I31_TEST_CPU_CAP": "32",
+                 "I31_TEST_BUILT": "seggpt-i31-desktop:python,seggpt-local-i31:rust"},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        containers = [call for call in commands if call[0] == "run"]
+        self.assertEqual(len(containers), 4)
+        self.assertTrue(all("--cpus" not in call and "seggpt.local=i31" in call
+                            for call in containers))
 
     def test_local_build_waits_for_foreign_container(self):
         work, calls, env = self.local_fixture()

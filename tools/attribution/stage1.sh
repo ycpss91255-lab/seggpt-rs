@@ -148,11 +148,11 @@ build() {
 run() {
     local purpose=$1
     shift
-    local -a command=(run --rm --runtime runc --cpus 64 --name "$name-$purpose" --label "$label")
+    local -a common=(--name "$name-$purpose" --label "$label")
     if "$local_mode"; then
-        local_heavy run "$name-$purpose" "${command[@]}" --cpu-shares 128 "$@"
+        local_heavy run "$name-$purpose" run --rm --runtime runc "${common[@]}" "$@"
     else
-        docker "${command[@]}" "$@"
+        docker run --rm --runtime runc --cpus 64 "${common[@]}" "$@"
     fi
 }
 
