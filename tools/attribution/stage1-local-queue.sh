@@ -34,22 +34,35 @@ else
     exec 9>> "$lock"
     flock 9
 fi
-while :; do
-    active=$(docker ps -q)
-    if [[ -z "$active" ]] &&
-        awk '/^MemAvailable:/ {exit ($2 < 6*1024*1024)}' /proc/meminfo; then
-        break
-    fi
-    printf '等待 docker ps 清空及 WSL MemAvailable 達 6 GiB\n'
-    sleep 15
-done
-
 if [[ ${1:-run} == cleanup ]]; then
     bash "$repo/tools/attribution/stage1.sh" --local cleanup "$track" | tee "$track/cleanup.log"
     exit
 fi
 
+phase_complete() {
+    local phase=$1 artifact
+    local -a artifacts
+    [[ -s "$track/$phase.exit" && $(cat "$track/$phase.exit") == 0 ]] || return 1
+    case "$phase" in
+        build)
+            docker image inspect seggpt-local-i31:rust seggpt-local-i31:trivy >/dev/null 2>&1
+            return
+            ;;
+        inventory) artifacts=(python-image.json rust-image.json python-layers.jsonl rust-layers.jsonl
+                              python-pip-list.json rust-cargo-tree.txt python-native.txt rust-native.txt) ;;
+        scan) artifacts=(trivy-version.txt trivy-date.txt trivy-python.json trivy-rust.json deployment.json) ;;
+        cpu) artifacts=(accuracy.json) ;;
+    esac
+    for artifact in "${artifacts[@]}"; do
+        [[ -s "$track/output/$artifact" ]] || return 1
+    done
+}
+
 for phase in build inventory scan cpu; do
+    if phase_complete "$phase"; then
+        printf '%s 已完成 %s，沿用產物\n' "$(date -u +%FT%TZ)" "$phase"
+        continue
+    fi
     printf '%s 開始 %s\n' "$(date -u +%FT%TZ)" "$phase"
     status=0
     nice -n 10 bash "$repo/tools/attribution/stage1.sh" --local "$phase" "$track" \

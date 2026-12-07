@@ -23,10 +23,28 @@ phase() {
     return "$status"
 }
 
-phase gpu-resume python3 -m tools.attribution.desktop \
-    --data "$workspace/data" --models "$workspace/output/onnx" \
-    --contexts "$gpu/contexts" --output "$gpu/results" --resume --run
+case "${1:-}" in
+    "")
+        phase gpu-resume python3 -m tools.attribution.desktop \
+            --data "$workspace/data" --models "$workspace/output/onnx" \
+            --contexts "$gpu/contexts" --output "$gpu/results" --resume --run
+        ;;
+    --resume-after-gpu)
+        if [[ ! -s "$track/gpu-resume.exit" || $(cat "$track/gpu-resume.exit") != 0 ]]; then
+            printf 'GPU 補跑尚未完成\n' >&2
+            exit 1
+        fi
+        printf '沿用已完成的 GPU 補跑\n'
+        ;;
+    *) printf '用法：bash %s [--resume-after-gpu]\n' "$0" >&2; exit 2 ;;
+esac
 phase stage1 bash "$repo/tools/attribution/stage1-local-queue.sh" phases
 phase supplement python3 -m tools.attribution.supplement_driver \
     --workspace "$workspace" --contexts "$gpu/contexts" \
     --output "$track/supplement" --run
+if [[ ${1:-} == --resume-after-gpu ]]; then
+    phase load-retest python3 -m tools.attribution.retest \
+        --source "$gpu/results" --workspace "$workspace" --contexts "$gpu/contexts" \
+        --output "$track/retest" --plan "$track/retest-plan.json" \
+        --after-success "$track/supplement.exit" --generate-plan --run
+fi

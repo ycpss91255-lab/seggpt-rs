@@ -203,6 +203,44 @@ printf '%s\n' "$*" >> "$I31_TEST_STAGES"
         self.assertEqual(steps[1], "phases")
         self.assertTrue(steps[2].startswith("-m tools.attribution.supplement_driver "))
 
+        (repo / ".cache/i31-sequence/gpu-resume.exit").write_text("0\n")
+        stages.write_text("")
+        result = subprocess.run(
+            ["bash", scripts / sequence.name, "--resume-after-gpu"],
+            env={**env, "I31_TEST_STAGES": str(stages)},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        resumed = stages.read_text().splitlines()
+        self.assertEqual(len(resumed), 3)
+        self.assertEqual(resumed[0], "phases")
+        self.assertTrue(resumed[1].startswith("-m tools.attribution.supplement_driver "))
+        self.assertTrue(resumed[2].startswith("-m tools.attribution.retest "))
+        self.assertIn("supplement.exit", resumed[2])
+
+    def test_local_queue_checks_artifacts_before_skipping_successful_phase(self):
+        work, _, env = self.local_fixture()
+        scripts = work / "tools/attribution"
+        scripts.mkdir(parents=True)
+        shutil.copyfile(QUEUE, scripts / QUEUE.name)
+        stage_calls = work / "stage-calls"
+        (scripts / "stage1.sh").write_text(
+            '#!/bin/bash\nprintf "%s\\n" "$2" >> "$I31_TEST_STAGES"\n'
+        )
+        track = work / ".cache/i31-local-stage1"
+        output = track / "output"
+        output.mkdir(parents=True)
+        (track / "cpu.exit").write_text("0\n")
+        (track / "scan.exit").write_text("0\n")
+        (output / "accuracy.json").write_text('{"accuracy_passed": 36}')
+        result = subprocess.run(
+            ["bash", scripts / QUEUE.name, "phases"],
+            env={**env, "I31_TEST_STAGES": str(stage_calls)},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(stage_calls.read_text().splitlines(), ["build", "inventory", "scan"])
+
     def test_build_uses_only_dedicated_builder_and_tags(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
