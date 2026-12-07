@@ -19,8 +19,8 @@ if [[ ${1:-} == --local ]]; then
     mkdir -p "$track"
     name=seggpt-local-i31
     label=seggpt.local=i31
-    python_image=seggpt-i31-desktop:python
-    cli_image=seggpt-i31-desktop:cli
+    python_image="$name:python"
+    cli_image="$name:cli"
     data="$workspace/data"
     models="$workspace/output/onnx"
     golden="$workspace/output/torch-fp32"
@@ -87,34 +87,40 @@ local_heavy() {
     wait "$child"
 }
 
-local_build_image() {
+local_build_job() {
     local status=0
-    local_heavy build "$name" buildx build --builder "$name" --load \
-        --label "$label" "$@" || status=$?
+    local_heavy build "$name" buildx "$@" || status=$?
     docker buildx stop "$name"
     return "$status"
 }
 
+local_deployment_ready() {
+    [[ -s "$track/deployment-build.json" ]] &&
+        docker image inspect "$name:rust" "$python_image" "$cli_image" >/dev/null 2>&1
+}
+
 local_build() {
     local_ready
-    docker image inspect "$python_image" "$cli_image" > "$track/desktop-images.json"
     if ! docker buildx inspect "$name" >/dev/null 2>&1; then
         printf '[worker.oci]\n  max-parallelism = 1\n' > "$track/buildkitd.toml"
         docker buildx create --name "$name" --driver docker-container \
             --driver-opt memory=16g,memory-swap=16g,cpu-shares=128,restart-policy=no \
             --buildkitd-config "$track/buildkitd.toml"
     fi
-    if docker image inspect "$name:rust" >/dev/null 2>&1; then
-        printf '沿用既有正式 Rust 映像\n'
+    if local_deployment_ready; then
+        printf '沿用同批建置的 Rust、Python 與 CLI 映像\n'
     else
-        local_build_image --build-context "rust_src=$repo/rust" \
-            --build-arg CARGO_BUILD_JOBS=12 --target runtime \
-            -f "$repo/docker/Dockerfile" -t "$name:rust" "$repo/docker"
+        cat "$repo/docker/Dockerfile" "$repo/tools/attribution/Dockerfile.append" > "$track/Dockerfile"
+        I31_BAKE_REPO="$repo" I31_BAKE_DOCKERFILE="$track/Dockerfile" \
+            local_build_job bake --builder "$name" --load \
+            -f "$repo/tools/attribution/stage1-bake.hcl" \
+            --metadata-file "$track/deployment-build.pending.json"
+        mv "$track/deployment-build.pending.json" "$track/deployment-build.json"
     fi
     if docker image inspect "$name:trivy" >/dev/null 2>&1; then
         printf '沿用既有 Trivy 映像\n'
     else
-        local_build_image -t "$name:trivy" \
+        local_build_job build --builder "$name" --load --label "$label" -t "$name:trivy" \
             -f "$repo/tools/deploy_quant/docker/Trivy.Dockerfile" "$repo/tools/deploy_quant/docker"
     fi
 }

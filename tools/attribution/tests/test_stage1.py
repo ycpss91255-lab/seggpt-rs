@@ -35,6 +35,8 @@ elif args[:2] == ["image", "inspect"] and len(args) == 3:
     sys.exit(0 if args[2] in os.environ.get("I31_TEST_BUILT", "").split(",") else 1)
 elif args[:2] == ["buildx", "inspect"]:
     sys.exit(0 if os.environ.get("I31_TEST_BUILDERS") else 1)
+elif args[:2] == ["buildx", "bake"]:
+    Path(args[args.index("--metadata-file") + 1]).write_text("{}")
 elif args[:2] == ["buildx", "ls"] and os.environ.get("I31_TEST_BUILDERS"):
     print("seggpt-local-i31*\\nseggpt-i31-desktop\\nneighbor")
 elif args[:2] == ["image", "ls"]:
@@ -62,7 +64,7 @@ exec "{shutil.which('awk')}" "$@"
         }
         return work, calls, env
 
-    def test_local_build_reuses_desktop_images_and_serializes_builder(self):
+    def test_local_build_bakes_all_deployment_images_together_and_serializes_scanner_build(self):
         work, calls, env = self.local_fixture()
         result = subprocess.run(
             ["bash", SCRIPT, "--local", "build", work / "stage"], env=env,
@@ -70,15 +72,28 @@ exec "{shutil.which('awk')}" "$@"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        bakes = [(i, call) for i, call in enumerate(commands) if call[:2] == ["buildx", "bake"]]
+        self.assertEqual(len(bakes), 1)
+        bake_index, bake = bakes[0]
+        self.assertTrue((work / "stage/deployment-build.json").is_file())
+        self.assertIn("--load", bake)
+        self.assertEqual(bake[bake.index("-f") + 1], str(SCRIPT.with_name("stage1-bake.hcl")))
+        self.assertEqual(bake[bake.index("--builder") + 1], "seggpt-local-i31")
+        self.assertEqual(commands[bake_index - 1], ["ps", "--format", "{{.Names}}"])
         builds = [(i, call) for i, call in enumerate(commands) if call[:2] == ["buildx", "build"]]
         self.assertEqual([call[call.index("-t") + 1] for _, call in builds],
-                         ["seggpt-local-i31:rust", "seggpt-local-i31:trivy"])
+                         ["seggpt-local-i31:trivy"])
         for index, call in builds:
             self.assertEqual(commands[index - 1], ["ps", "--format", "{{.Names}}"])
             self.assertEqual(call[call.index("--builder") + 1], "seggpt-local-i31")
             self.assertIn("seggpt.local=i31", call)
         self.assertEqual(commands.count(["buildx", "stop", "seggpt-local-i31"]), 2)
-        self.assertIn("CARGO_BUILD_JOBS=12", builds[0][1])
+        config = SCRIPT.with_name("stage1-bake.hcl").read_text()
+        for target, tag in (("runtime", "rust"), ("attribution-python", "python"),
+                            ("attribution-cli", "cli")):
+            self.assertIn(f'target   = "{target}"', config)
+            self.assertIn(f'seggpt-local-i31:{tag}', config)
+        self.assertIn('CARGO_BUILD_JOBS = "12"', config)
         builder, = [call for call in commands if call[:2] == ["buildx", "create"]]
         self.assertFalse(any("cpu-quota=" in arg or "cpu-period=" in arg for arg in builder))
 
@@ -87,7 +102,7 @@ exec "{shutil.which('awk')}" "$@"
         result = subprocess.run(
             ["bash", SCRIPT, "--local", "inventory", work / "stage"],
             env={**env, "I31_TEST_CPU_CAP": "32",
-                 "I31_TEST_BUILT": "seggpt-i31-desktop:python,seggpt-local-i31:rust"},
+                 "I31_TEST_BUILT": "seggpt-local-i31:python,seggpt-local-i31:rust"},
             capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -96,6 +111,8 @@ exec "{shutil.which('awk')}" "$@"
         self.assertEqual(len(containers), 4)
         self.assertTrue(all("--cpus" not in call and "seggpt.local=i31" in call
                             for call in containers))
+        self.assertIn("seggpt-local-i31:cli", containers[1])
+        self.assertTrue(all("seggpt-i31-desktop:python" not in call for call in containers))
 
     def test_local_build_waits_for_foreign_container(self):
         work, calls, env = self.local_fixture()
@@ -108,7 +125,7 @@ exec "{shutil.which('awk')}" "$@"
         self.assertEqual(commands[:2], [["ps", "--format", "{{.Names}}"]] * 2)
         self.assertIn("等待其他容器", result.stderr)
 
-    def test_local_build_quiesces_own_builder_and_keeps_existing_rust_image(self):
+    def test_local_build_quiesces_own_builder_and_rebakes_an_unpaired_rust_image(self):
         work, calls, env = self.local_fixture()
         result = subprocess.run(
             ["bash", SCRIPT, "--local", "build", work / "stage"],
@@ -121,6 +138,21 @@ exec "{shutil.which('awk')}" "$@"
         self.assertEqual(commands[1], ["buildx", "stop", "seggpt-local-i31"])
         builds = [call[call.index("-t") + 1] for call in commands if call[:2] == ["buildx", "build"]]
         self.assertEqual(builds, ["seggpt-local-i31:trivy"])
+        self.assertIn("bake", [call[1] for call in commands if call[0] == "buildx"])
+
+    def test_local_build_reuses_a_previously_baked_pair(self):
+        work, calls, env = self.local_fixture()
+        stage = work / "stage"
+        stage.mkdir()
+        (stage / "deployment-build.json").write_text("{}")
+        result = subprocess.run(
+            ["bash", SCRIPT, "--local", "build", stage],
+            env={**env, "I31_TEST_BUILT": "seggpt-local-i31:trivy"},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(json.loads(line)[:2] in (["buildx", "bake"], ["buildx", "build"])
+                             for line in calls.read_text().splitlines()))
 
     def test_local_cleanup_checks_both_namespaces_and_preserves_artifacts(self):
         work, calls, env = self.local_fixture()
@@ -146,7 +178,7 @@ exec "{shutil.which('awk')}" "$@"
         self.assertIn("label=seggpt.desktop=i31", result.stdout)
         self.assertEqual(evidence.read_text(), "{}")
 
-    def test_local_scan_nices_trivy_in_container_and_reuses_desktop_python(self):
+    def test_local_scan_nices_trivy_and_uses_paired_deployment_python(self):
         work, calls, env = self.local_fixture()
         result = subprocess.run(
             ["bash", SCRIPT, "--local", "scan", work / "stage"], env=env,
@@ -160,7 +192,7 @@ exec "{shutil.which('awk')}" "$@"
             self.assertEqual(call[call.index("--entrypoint") + 1], "nice")
             self.assertEqual(call[call.index("seggpt-local-i31:trivy") + 1:][:3], ["-n", "10", "trivy"])
         self.assertEqual([call[-1] for call in commands if call[:2] == ["image", "save"]],
-                         ["seggpt-i31-desktop:python", "seggpt-local-i31:rust"])
+                         ["seggpt-local-i31:python", "seggpt-local-i31:rust"])
 
     def test_local_queue_waits_for_gpu_exit_then_runs_stages_in_order(self):
         self.assertTrue(QUEUE.is_file())
@@ -252,6 +284,7 @@ printf '%s\n' "$*" >> "$I31_TEST_STAGES"
         track = work / ".cache/i31-local-stage1"
         output = track / "output"
         output.mkdir(parents=True)
+        (track / "build.exit").write_text("0\n")
         (track / "cpu.exit").write_text("0\n")
         (track / "scan.exit").write_text("0\n")
         (output / "accuracy.json").write_text('{"accuracy_passed": 36}')

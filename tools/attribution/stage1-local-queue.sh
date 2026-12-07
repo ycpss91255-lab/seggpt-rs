@@ -45,7 +45,9 @@ phase_complete() {
     [[ -s "$track/$phase.exit" && $(cat "$track/$phase.exit") == 0 ]] || return 1
     case "$phase" in
         build)
-            docker image inspect seggpt-local-i31:rust seggpt-local-i31:trivy >/dev/null 2>&1
+            [[ -s "$track/deployment-build.json" ]] &&
+                docker image inspect seggpt-local-i31:rust seggpt-local-i31:python \
+                    seggpt-local-i31:cli seggpt-local-i31:trivy >/dev/null 2>&1
             return
             ;;
         inventory) artifacts=(python-image.json rust-image.json python-layers.jsonl rust-layers.jsonl
@@ -53,6 +55,9 @@ phase_complete() {
         scan) artifacts=(trivy-version.txt trivy-date.txt trivy-python.json trivy-rust.json deployment.json) ;;
         cpu) artifacts=(accuracy.json) ;;
     esac
+    if [[ -e "$track/deployment-build.json" && ! "$track/$phase.exit" -nt "$track/deployment-build.json" ]]; then
+        return 1
+    fi
     for artifact in "${artifacts[@]}"; do
         [[ -s "$track/output/$artifact" ]] || return 1
     done
