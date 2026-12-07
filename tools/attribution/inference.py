@@ -9,9 +9,26 @@ from tools.attribution.sampling import latency, load_summary
 
 
 def session_config(model_dir, n, ep):
-    if ep != "cpu":
-        raise ValueError(f"階段一僅支援 CPU EP，收到 {ep}")
-    return model_dir / f"seggpt_n{n}.onnx", ["CPUExecutionProvider"]
+    path = model_dir / f"seggpt_n{n}.onnx"
+    if ep == "cpu":
+        return path, ["CPUExecutionProvider"]
+    cuda = {"use_tf32": "1" if ep == "cuda-tf32" else "0"}
+    if n >= 4:
+        cuda.update(arena_extend_strategy="kSameAsRequested", cudnn_conv_algo_search="HEURISTIC")
+    if n == 8:
+        cuda.update(cudnn_conv_use_max_workspace="0", gpu_mem_limit=str(15 * 1024**3))
+    providers = [("CUDAExecutionProvider", cuda)]
+    if ep == "tensorrt-context":
+        providers.insert(0, "TensorrtExecutionProvider")
+    return path, providers
+
+
+def select_cases(cases, sweep):
+    if sweep is None:
+        return cases
+    first = cases[0]
+    return [{"id": f"sweep-n{sweep}", "target": first["target"],
+             "refs": [first["refs"][0]] * sweep}]
 
 
 def predict(common, session, images):
@@ -64,27 +81,44 @@ def main():
     mode.add_argument("--measure-case", help="由 RSS 取樣器執行單一案例")
     parser.add_argument("--warmup", type=int, default=0)
     parser.add_argument("--samples", type=int, default=1)
-    parser.add_argument("--threads", type=int, default=32)
+    parser.add_argument("--threads", type=int)
+    parser.add_argument("--ep", choices=("cpu", "cuda", "cuda-tf32", "tensorrt-context"),
+                        default="cpu")
+    parser.add_argument("--sweep", type=int, choices=(1, 2, 4, 8))
     args = parser.parse_args()
 
     import onnxruntime as ort
     from tools.onnx_export import common
 
     def session_factory(n):
-        path, providers = session_config(args.models, n, "cpu")
+        path, providers = session_config(args.models, n, args.ep)
         options = ort.SessionOptions()
-        options.intra_op_num_threads = args.threads
-        return ort.InferenceSession(str(path), sess_options=options, providers=providers)
+        if args.threads is not None or args.ep == "cpu":
+            options.intra_op_num_threads = args.threads if args.threads is not None else 32
+        if args.ep != "cpu":
+            options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+        session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
+        primary = providers[0]
+        if isinstance(primary, tuple):
+            primary = primary[0]
+        if session.get_providers()[0] != primary:
+            raise RuntimeError(f"預期 {primary}，實際 providers 為 {session.get_providers()}")
+        session.disable_fallback()
+        if args.ep != "cpu" and args.measure_case is None:
+            from tools.attribution.memory import trim_glibc
+            trim_glibc()
+        return session
 
-    cases = common.cases()
+    cases = select_cases(common.cases(), args.sweep)
     if args.measure_case is not None:
         from tools.attribution.memory import first_inference
 
         selected = next((case for case in cases if case["id"] == args.measure_case), None)
         if selected is None:
             parser.error(f"找不到案例 {args.measure_case}")
+        images = common.load(selected)
         first_inference(lambda: session_factory(len(selected["refs"])),
-                        lambda session: predict(common, session, common.load(selected)))
+                        lambda session: predict(common, session, images))
         return
 
     run_cases(common, cases, session_factory, args.output,

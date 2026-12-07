@@ -52,3 +52,31 @@ class InferenceTest(unittest.TestCase):
         self.assertEqual([(case, pred) for _, case, pred, _ in saved],
                          [("one", 1), ("another", 1), ("two", 2)])
         self.assertEqual([len(timing["session_ms"]) for _, _, _, timing in saved], [2, 2, 2])
+
+    def test_gpu_configs_match_rust_and_select_external_contexts(self):
+        models = Path("/models")
+        for ep, tf32 in (("cuda", "0"), ("cuda-tf32", "1")):
+            try:
+                path, providers = inference.session_config(models, 8, ep)
+            except ValueError as error:
+                self.fail(str(error))
+            self.assertEqual(path, models / "seggpt_n8.onnx")
+            self.assertEqual(providers, [("CUDAExecutionProvider", {
+                "use_tf32": tf32, "arena_extend_strategy": "kSameAsRequested",
+                "cudnn_conv_algo_search": "HEURISTIC", "cudnn_conv_use_max_workspace": "0",
+                "gpu_mem_limit": str(15 * 1024**3),
+            })])
+        self.assertEqual(inference.session_config(models, 4, "tensorrt-context"),
+                         (models / "seggpt_n4.onnx", [
+                             "TensorrtExecutionProvider",
+                             ("CUDAExecutionProvider", {"use_tf32": "0",
+                                                        "arena_extend_strategy": "kSameAsRequested",
+                                                        "cudnn_conv_algo_search": "HEURISTIC"}),
+                         ]))
+
+    def test_sweep_builds_exactly_one_case_for_the_requested_n(self):
+        cases = [{"id": "bike", "target": "target.png", "refs": ["first", "second"]}]
+        self.assertEqual(inference.select_cases(cases, 4), [
+            {"id": "sweep-n4", "target": "target.png", "refs": ["first"] * 4},
+        ])
+        self.assertEqual(inference.select_cases(cases, None), cases)
