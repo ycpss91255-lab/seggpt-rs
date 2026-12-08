@@ -1,0 +1,123 @@
+//! Jetson 的 Rust＋ORT 量測程序，沿用批次推論的輸入與前後處理。
+
+use super::*;
+use std::io::{self, Write};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[path = "counts.rs"]
+mod counts;
+
+fn event(name: &str, mut fields: Value) -> Result<()> {
+    if matches!(name, "ready" | "done") {
+        for line in fs::read_to_string("/proc/self/status")?.lines() {
+            if let Some((key @ ("VmRSS" | "VmHWM"), value)) = line.split_once(':') {
+                let kib = value
+                    .split_whitespace()
+                    .next()
+                    .ok_or("RSS 缺值")?
+                    .parse::<u64>()?;
+                fields[key] = json!(kib);
+            }
+        }
+    }
+    fields["event"] = json!(name);
+    fields["time"] = json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64());
+    let mut output = io::stdout().lock();
+    writeln!(output, "I35 {fields}")?;
+    output.flush()?;
+    Ok(())
+}
+
+pub(super) fn run(args: Vec<String>) -> Result<()> {
+    let [provider, prompts, mode, model] = args.as_slice() else {
+        return Err("用法：--i35-worker EP N MODE MODEL".into());
+    };
+    let n: usize = prompts.parse()?;
+    if !PROMPT_COUNTS.contains(&n) {
+        return Err("N 必須為 1、2、4 或 8".into());
+    }
+    let (warmup, count, duration) = counts::counts(mode).ok_or("不支援的量測模式")?;
+    let data = PathBuf::from(std::env::var("SEGGPT_TESTSET")?);
+    let cases: Vec<Value> = serde_json::from_reader(File::open(data.join("cases.json"))?)?;
+    let first = cases.first().ok_or("測試集沒有案例")?;
+    let reference = first["refs"].get(0).ok_or("案例沒有 prompt")?;
+    let case = Case::load(
+        &data,
+        &json!({"id": "sweep", "target": first["target"], "refs": vec![reference; n]}),
+    )?;
+
+    let environment = ort::init().build()?;
+    let mut providers = vec![cuda_provider(false, n).build().error_on_failure()];
+    match provider.as_str() {
+        "cuda" => {}
+        "tensorrt" => providers.insert(
+            0,
+            ep::TensorRT::default()
+                .with_fp16(false)
+                .build()
+                .error_on_failure(),
+        ),
+        _ => return Err("不支援的執行提供者".into()),
+    }
+    let mut builder = Session::builder(&environment)?
+        .with_config_entry("session.disable_cpu_ep_fallback", "1")
+        .map_err(|error| error.to_string())?
+        .with_execution_providers(providers)
+        .map_err(|error| error.to_string())?;
+    let profile = std::env::var_os("I35_PROFILE");
+    if let Some(prefix) = &profile {
+        builder = builder
+            .with_profiling(PathBuf::from(prefix))
+            .map_err(|error| error.to_string())?;
+    }
+    let mut session = builder.commit_from_file(model)?;
+    MemoryExperiment::Trim.after_load()?;
+    event("ready", json!({"pid": std::process::id()}))?;
+
+    let shape = [n, 3, SIDE * 2, SIDE];
+    let mut last_mask = Vec::new();
+    let mut infer = || -> Result<Value> {
+        let start = Instant::now();
+        let prepared = Prepared::new(&case);
+        let images = TensorRef::from_array_view((shape, prepared.images.as_slice()))?;
+        let masks = TensorRef::from_array_view((shape, prepared.labels.as_slice()))?;
+        let run = Instant::now();
+        let outputs = session.run(ort::inputs!["images" => images, "masks" => masks])?;
+        let post = Instant::now();
+        let (pred_shape, pred) = outputs["pred"].try_extract_tensor::<f32>()?;
+        if pred_shape[..] != [1, 3, SIDE as i64, SIDE as i64] {
+            return Err(format!("pred 尺寸異常：{pred_shape:?}").into());
+        }
+        last_mask = postprocess(
+            pred,
+            SIDE,
+            SIDE,
+            case.target.width() as usize,
+            case.target.height() as usize,
+        );
+        let done = Instant::now();
+        Ok(json!({
+            "preprocess_ms": (run - start).as_secs_f64() * 1000.0,
+            "session_ms": (post - run).as_secs_f64() * 1000.0,
+            "postprocess_ms": (done - post).as_secs_f64() * 1000.0,
+        }))
+    };
+    for _ in 0..warmup {
+        infer()?;
+    }
+    event("begin", json!({}))?;
+    let deadline = Instant::now() + Duration::from_secs(duration);
+    let mut index = 0;
+    while index < count || Instant::now() < deadline {
+        event("sample", infer()?)?;
+        index += 1;
+    }
+    event("done", json!({}))?;
+    if let Some(output) = std::env::var_os("I35_MASK") {
+        fs::write(output, &last_mask)?;
+    }
+    if profile.is_some() {
+        session.end_profiling()?;
+    }
+    Ok(())
+}
