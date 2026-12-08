@@ -15,6 +15,17 @@ def run_directory(root, language, round_number):
 
 
 class DesktopReportTest(unittest.TestCase):
+    def test_power_gap_uses_csv_precision_at_epoch_scale(self):
+        before = self.report.gpu_timestamp("2026/12/08 09:41:44.646", 0)
+        at_limit = self.report.gpu_timestamp("2026/12/08 09:41:44.746", 0)
+        above_limit = self.report.gpu_timestamp("2026/12/08 09:41:44.747", 0)
+        energy = self.report.power_integral([(before, 100), (at_limit, 100)],
+                                            before, at_limit, max_gap=0.1)
+        self.assertIsNotNone(energy)
+        self.assertAlmostEqual(energy, 10, places=4)
+        self.assertIsNone(self.report.power_integral([(before, 100), (above_limit, 100)],
+                                                     before, above_limit, max_gap=0.1))
+
     def setUp(self):
         self.assertTrue((Path(desktop.__file__).parent / "desktop_report.py").is_file())
         from tools.attribution import desktop_report

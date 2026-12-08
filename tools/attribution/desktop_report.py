@@ -87,8 +87,9 @@ def power_integral(samples, start, end, *, max_gap):
         begin, finish = max(before, start), min(after, end)
         if finish <= begin:
             continue
-        # 缺值或長缺口不能用相隔太遠的點補出能量。
-        if begin != covered_until or after - before > max_gap or p0 is None or p1 is None:
+        # CSV 時間戳為毫秒精度，去除 epoch 浮點相減造成的次微秒誤差。
+        gap = round(after - before, 6)
+        if begin != covered_until or gap > max_gap or p0 is None or p1 is None:
             return None
         slope = (p1 - p0) / (after - before)
         a = p0 + slope * (begin - before)
