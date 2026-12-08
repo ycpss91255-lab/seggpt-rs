@@ -28,7 +28,14 @@ def sanitize(text, identifiers):
         return "<address>"
 
     text = ANSI.sub("", text)
-    text = ACCOUNT.sub("<account>", text)
+    def account(match):
+        name, _, host = match[0].partition("@")
+        if name.lower() in {"cpu", "gpu", "tj", "thermal", "ao", "pll"} or re.fullmatch(r"(?:soc|cv)\d+", name):
+            if re.fullmatch(r"-?\d+(?:\.\d+)?C", host):
+                return match[0]
+        return "<account>"
+
+    text = ACCOUNT.sub(account, text)
     text = ADDRESS.sub(address, text)
     text = PATH.sub("<path>", text)
     for private in sorted(filter(None, identifiers), key=len, reverse=True):
