@@ -279,6 +279,16 @@ def measure_warm(command_line, log, *, count, timeout):
     return inference_window(offset, markers[0][1], markers[1][1], count)
 
 
+def gpu_start_temperature():
+    output = subprocess.check_output([
+        "/usr/lib/wsl/lib/nvidia-smi", "--query-gpu=timestamp,temperature.gpu",
+        "--format=csv,noheader,nounits",
+    ], text=True, timeout=10, env={**os.environ, "TZ": "UTC"})
+    row, = output.strip().splitlines()
+    timestamp, temperature = (value.strip() for value in row.split(","))
+    return {"timestamp_utc": timestamp, "temperature_c": float(temperature)}
+
+
 def execute(step, args, destination, *, require_window=False):
     destination.mkdir()
     load = None
@@ -294,6 +304,7 @@ def execute(step, args, destination, *, require_window=False):
                 result = measure(args, timeout=300, resolve_pid=pid, stderr=log)
             else:
                 if require_window:
+                    gpu_before = gpu_start_temperature()
                     window = measure_warm(args, log, count=100, timeout=600)
                 else:
                     subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
@@ -306,6 +317,7 @@ def execute(step, args, destination, *, require_window=False):
                 }}
                 if require_window:
                     result["inference_window"] = window
+                    result["gpu_before_inference_run"] = gpu_before
     finally:
         if load:
             write_json(destination / "host-samples.json", load)
