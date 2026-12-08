@@ -50,7 +50,10 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     let mut cuda = cuda_provider(false, n);
     if n == 8 {
         if let Some(limit) = std::env::var_os("I35_N8_ARENA_BYTES") {
-            let bytes = limit.to_str().ok_or("N=8 CUDA arena 上限不是有效文字")?.parse()?;
+            let bytes = limit
+                .to_str()
+                .ok_or("N=8 CUDA arena 上限不是有效文字")?
+                .parse()?;
             if bytes == 0 {
                 return Err("N=8 CUDA arena 上限必須大於零".into());
             }
