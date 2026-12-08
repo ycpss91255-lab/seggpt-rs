@@ -2,7 +2,7 @@
 
 **可以將 SegGPT 的推論後端重構為 Rust。** 桌機正式部署採固定 prompt 數的 ONNX 與預建 TensorRT EP FP32。Rust API 已驗證 instance、semantic 與多類別行為，正式映像與 CI 已落地。Jetson AGX Orin 已完成實機驗證，部署取捨見下文。[Rust 重構主議題 #1](https://github.com/ycpss91255-lab/seggpt-rs/issues/1)、[Jetson 實機驗證 #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
-seggpt-rs #12（原 seggpt #44）的受測 Rust 配置曾比 Python 有更高的閒置 RSS。seggpt-rs #14（原 seggpt #54）的 Rust CUDA 實驗中，`malloc_trim(0)` 使閒置匿名頁由 1,364.5 降至 252.8 MiB（減少 1,111.7 MiB），顯示差額主要是 allocator 已釋放但仍駐留的頁面。正式映像以 `malloc_trim(0)` 將可回收頁面交還系統，TensorRT 採預建 EPContext engine 以縮短初始化。重測中，兩種正式 Rust 配置的閒置及觀測峰值 RSS 都低於同輪精簡 Python。[Rust 記憶體與冷啟動](rust-memory.md)
+seggpt-rs #12（原 seggpt #44）的受測 Rust 配置曾比 Python 有更高的閒置 RSS。seggpt-rs #14（原 seggpt #54）的 Rust CUDA 實驗中，`malloc_trim(0)` 使閒置匿名頁由 1,364.5 降至 252.8 MiB（減少 1,111.7 MiB），顯示差額主要是 allocator 已釋放但仍駐留的頁面。正式映像以 `malloc_trim(0)` 將可回收頁面交還系統，TensorRT 採預建 EPContext engine 以縮短初始化。該批部署比較同時更換 PyTorch eager、ORT 與載入策略。各項語言配對採 #31 同引擎與同 allocator 的量測。[Rust 記憶體與冷啟動](rust-memory.md)
 
 ## ONNX 匯出與遮罩一致率
 
@@ -71,7 +71,7 @@ PyTorch CUDA autocast 僅包住模型 forward，輸出恢復 FP32 後沿用既�
 
 API、映像與 CI、記憶體重測分別對應原 seggpt #39、#40、#54。
 
-沿用 seggpt-rs #12 的桌機量測口徑，在 RTX 5070 Ti／WSL2 以同一個 N=1 案例交替量測，取三輪中位數。冷啟動從程序啟動計至首次推論完成，扣除量測握手等待。RSS 峰值為取樣期間觀測值。映像大小為 Docker 本機占用，模型和 engine 由工作區掛載。[正式 runtime 重測](rust-memory.md#正式-runtime-的-44-口徑重測)、`output/i54/official-runtime/{images,medians}.json`
+此批歷史部署對照同時更換語言、引擎及載入策略，冷啟動和 RSS 的差值描述整套部署配置。沿用 seggpt-rs #12 的桌機量測口徑，在 RTX 5070 Ti／WSL2 以同一個 N=1 案例交替量測，取三輪中位數。冷啟動從程序啟動計至首次推論完成，扣除量測握手等待。RSS 峰值為取樣期間觀測值。映像大小為 Docker 本機占用，模型和 engine 由工作區掛載。[正式 runtime 重測](rust-memory.md#正式-runtime-的-44-口徑重測)、`output/i54/official-runtime/{images,medians}.json`
 
 | 部署配置 | 映像（GB） | 冷啟動（s） | 閒置 RSS（MiB） | 觀測峰值 RSS（MiB） | 首次推論（s） |
 | --- | ---: | ---: | ---: | ---: | ---: |
