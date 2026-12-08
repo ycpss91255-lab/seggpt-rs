@@ -28,9 +28,9 @@ def summarize_external(samples, threshold):
             "threshold_cores": threshold}
 
 
-def audit(source, threshold=None):
+def audit(source, threshold=None, *, steps=None):
     loads, selected = [], {}
-    for step in desktop.plan():
+    for step in desktop.plan() if steps is None else steps:
         result = json.loads((source / step.name / "result.json").read_text())
         samples = [sample["loadavg_1m"] for sample in result["host_samples"]]
         if not samples or any(not math.isfinite(value) or value < 0 for value in samples):
@@ -81,6 +81,10 @@ def load_table(report):
             f"{external['coverage_seconds']:.2f}／{external['wall_seconds']:.2f} | {observation} |"
         )
     return "\n".join(lines) + "\n"
+
+
+def render_cpu_audit(report, *, title):
+    return f"## {title}\n\n{load_table(report)}"
 
 
 def await_sequence(status):
@@ -145,7 +149,8 @@ def main():
             parser.error("外部 CPU 門檻須為正數")
         report = audit(source, args.external_cores)
         desktop.write_json(args.plan, report)
-        print(load_table(report), end="")
+        title = "重測前的原始跑次 CPU 稽核" if args.run else "指定資料的 CPU 稽核"
+        print(render_cpu_audit(report, title=title), end="", flush=True)
     if not args.run:
         return
     required = (args.after_success, args.output, args.workspace, args.contexts)
@@ -163,6 +168,13 @@ def main():
             parser.error("指定的驗證跑次須在清單中且唯一")
     execute_plan(report, source, args.output.resolve(), args.workspace.resolve(), args.contexts.resolve(),
                  rust_binary=args.rust_binary.resolve() if args.rust_binary else None)
+    if report["runs"]:
+        steps = [
+            desktop.Run(**{key: row[key] for key in ("language", "ep", "n", "round")})
+            for row in report["runs"]
+        ]
+        observed = audit(args.output.resolve(), report["external_cores_threshold"], steps=steps)
+        print(render_cpu_audit(observed, title="已完成的重測跑次 CPU 稽核"), end="", flush=True)
 
 
 if __name__ == "__main__":

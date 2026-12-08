@@ -72,6 +72,14 @@ class RetestTest(unittest.TestCase):
         self.assertEqual(sum(row["round"] > 0 for row in report["runs"]), 72)
         self.assertIn("未驗證", self.retest.load_table(report))
 
+    def test_completed_run_audit_labels_retest_results_separately(self):
+        self.assertTrue(callable(getattr(self.retest, "render_cpu_audit", None)))
+        report = {"loads": []}
+        original = self.retest.render_cpu_audit(report, title="重測前的原始跑次 CPU 稽核")
+        observed = self.retest.render_cpu_audit(report, title="已完成的重測跑次 CPU 稽核")
+        self.assertTrue(original.startswith("## 重測前的原始跑次 CPU 稽核\n\n"))
+        self.assertTrue(observed.startswith("## 已完成的重測跑次 CPU 稽核\n\n"))
+
     def test_historical_load_and_tail_are_reported_without_attributing_interference(self):
         steps = [step for step in desktop.plan()
                  if step.n == 2 and step.ep == "cuda-tf32" and step.round == 0]
