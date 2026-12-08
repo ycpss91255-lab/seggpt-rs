@@ -12,7 +12,9 @@ class WorkerTest(unittest.TestCase):
                 "gpu_mem_limit": str(15 * 1024**3),
             }),
         ])
-        self.assertEqual(worker.providers("tensorrt", 1)[0][0], "TensorrtExecutionProvider")
+        self.assertEqual(worker.providers("tensorrt", 1)[0], (
+            "TensorrtExecutionProvider", {"trt_fp16_enable": "False"},
+        ))
 
     def test_warm_measurements_exclude_first_five(self):
         calls = iter(range(200))

@@ -19,10 +19,10 @@ def build(model, directory):
     options = ort.SessionOptions()
     options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
     provider = ("TensorrtExecutionProvider", {
-        "trt_fp16_enable": "0",
+        "trt_fp16_enable": "False",
         "trt_builder_optimization_level": "0",
         "trt_max_workspace_size": str(2 * 1024**3),
-        "trt_engine_cache_enable": "1",
+        "trt_engine_cache_enable": "True",
         "trt_engine_cache_path": str(directory),
     })
     session = ort.InferenceSession(str(model), sess_options=options, providers=[provider])

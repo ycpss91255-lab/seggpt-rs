@@ -18,7 +18,7 @@ def providers(ep, n):
         cuda.update(cudnn_conv_use_max_workspace="0", gpu_mem_limit=str(15 * 1024**3))
     result = [("CUDAExecutionProvider", cuda)]
     if ep == "tensorrt":
-        result.insert(0, ("TensorrtExecutionProvider", {"trt_fp16_enable": "0"}))
+        result.insert(0, ("TensorrtExecutionProvider", {"trt_fp16_enable": "False"}))
     return result
 
 
