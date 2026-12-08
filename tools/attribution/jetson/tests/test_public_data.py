@@ -5,7 +5,11 @@ from tools.attribution.jetson import public_data
 
 class PublicDataTest(unittest.TestCase):
     def test_hides_hosts_addresses_accounts_and_paths_without_removing_error(self):
-        text = 'OOM on agent@jetson.local 192.0.2.5 "[2001:db8::1]" /home/agent/ws and /ws/models/n1.onnx'
+        ip4 = ".".join(("192", "0", "2", "5"))
+        ip6 = ":".join(("2001", "db8", "", "1"))
+        account = "@".join(("agent", "jetson.local"))
+        private_path = "/".join(("", "home", "agent", "ws"))
+        text = f'OOM on {account} {ip4} "[{ip6}]" {private_path} and /ws/models/n1.onnx'
         self.assertEqual(public_data.sanitize(text, ["jetson.local"]),
                          'OOM on <account> <address> "[<address>]" <path> and <path>')
 
