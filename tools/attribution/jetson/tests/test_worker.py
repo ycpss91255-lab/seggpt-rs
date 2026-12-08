@@ -1,5 +1,7 @@
 import unittest
 
+from unittest.mock import patch
+
 from tools.attribution.jetson import worker
 
 
@@ -15,6 +17,11 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(worker.providers("tensorrt", 1)[0], (
             "TensorrtExecutionProvider", {"trt_fp16_enable": "False"},
         ))
+
+    def test_n8_can_use_a_shared_larger_arena_when_the_desktop_limit_fails(self):
+        with patch.dict("os.environ", {"I35_N8_ARENA_BYTES": str(24 * 1024**3)}):
+            self.assertEqual(worker.providers("cuda", 8)[0][1]["gpu_mem_limit"], str(24 * 1024**3))
+            self.assertNotIn("gpu_mem_limit", worker.providers("cuda", 4)[0][1])
 
     def test_warm_measurements_exclude_first_five(self):
         calls = iter(range(200))

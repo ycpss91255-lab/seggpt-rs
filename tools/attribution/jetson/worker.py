@@ -15,7 +15,10 @@ def providers(ep, n):
     if n >= 4:
         cuda.update(arena_extend_strategy="kSameAsRequested", cudnn_conv_algo_search="HEURISTIC")
     if n == 8:
-        cuda.update(cudnn_conv_use_max_workspace="0", gpu_mem_limit=str(15 * 1024**3))
+        limit = int(os.getenv("I35_N8_ARENA_BYTES", str(15 * 1024**3)))
+        if limit <= 0:
+            raise ValueError("N=8 CUDA arena 上限必須大於零")
+        cuda.update(cudnn_conv_use_max_workspace="0", gpu_mem_limit=str(limit))
     result = [("CUDAExecutionProvider", cuda)]
     if ep == "tensorrt":
         result.insert(0, ("TensorrtExecutionProvider", {"trt_fp16_enable": "False"}))
