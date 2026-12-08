@@ -39,6 +39,15 @@ def python_worker():
         options.enable_profiling = True
         options.profile_file_prefix = os.environ["SEGGPT_ORT_PROFILE_PREFIX"]
         options.log_severity_level = 1
+        cache = os.getenv("SEGGPT_I31_AUDIT_CACHE")
+        if cache:
+            providers = [("TensorrtExecutionProvider", {
+                "trt_engine_cache_enable": "1",
+                "trt_engine_cache_path": cache,
+                "trt_engine_cache_prefix": "seggpt_n1",
+                "trt_fp16_enable": "0",
+                "trt_detailed_build_log": "1",
+            }), *providers[1:]]
         session = create(ort, path, providers, options)
         print("ORT provider options:", json.dumps(session.get_provider_options()), flush=True)
         atexit.register(session.end_profiling)
