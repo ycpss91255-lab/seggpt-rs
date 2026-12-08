@@ -1,0 +1,210 @@
+"""彙整 Jetson 原始事件、程序間差異與同期遙測。"""
+
+import argparse
+from collections import defaultdict
+from datetime import datetime, timezone
+import json
+from math import sqrt
+from pathlib import Path
+import re
+from statistics import mean, stdev
+
+from rust.jetson.deployment_summary import (
+    clock_and_fan, during, parse_tegrastats, statistics, summarize_thermals,
+)
+from tools.attribution.jetson.protocol import PHASES, latencies, plan
+from tools.attribution.jetson.runner import host_reading
+
+
+# 主矩陣各格固定為三對暖機或五對冷啟動。
+T95 = {1: 12.706205, 2: 4.302653, 3: 3.182446, 4: 2.776445}
+
+
+def interval(values):
+    average = mean(values) if values else None
+    bounds = None
+    if len(values) >= 2:
+        margin = T95[len(values) - 1] * stdev(values) / sqrt(len(values))
+        bounds = [average - margin, average + margin]
+    return {"count": len(values), "mean": average, "ci95": bounds}
+
+
+def sensor(item):
+    stamp = datetime.fromtimestamp(item["time"], timezone.utc).strftime("%m-%d-%Y %H:%M:%S")
+    raw = item["tegrastats"]
+    reading = parse_tegrastats(f"{stamp} {raw}")
+    reading["time"] = item["time"]
+    reading["power_w"] = {rail: float(value) / 1000
+                          for rail, value in re.findall(r"\b([A-Z][A-Z0-9_]*)\s+(\d+(?:\.\d+)?)mW/", raw)}
+    reading["mem_available_kib"] = item.get("mem_available_kib")
+    reading["cooling_state"] = {reading["type"]: reading["state"] for reading in item.get("cooling", {}).values()}
+    return reading
+
+
+def clock_evidence(ack, samples):
+    cpu = [int(value) / 1000 for value in re.findall(r"^cpu\d+:.*?CurrentFreq=(\d+)", ack, re.M)]
+    snapshot = {"cpu": mean(cpu) if cpu else None}
+    for domain in ("gpu", "emc"):
+        match = re.search(rf"^{domain.upper()} .*?CurrentFreq=(\d+)", ack, re.M)
+        snapshot[domain] = int(match[1]) / 1e6 if match else None
+    return {
+        "ack_current_mhz": snapshot,
+        "tegrastats_samples": {
+            domain: sum(domain in reading["frequency_mhz"] for reading in samples)
+            for domain in snapshot
+        },
+        "tegrastats_total": len(samples),
+    }
+
+
+def align_telemetry(local, host, start, end):
+    readings = [sensor(raw) for raw in host if start - 1 <= raw["time"] <= end + 1]
+    for item in local:
+        readings.append(sensor({"tegrastats": "", **item}))
+    return sorted(readings, key=lambda row: row["time"])
+
+
+def energy(samples, start, end, count):
+    samples = [sample for sample in samples if sample["power_w"]]
+    work = defaultdict(float)
+    coverage = defaultdict(float)
+    peaks = defaultdict(float)
+    rails = ("VIN_SYS_5V0", "VDD_GPU_SOC", "VDD_CPU_CV")
+    for index, point in enumerate(samples[:-1]):
+        following = samples[index + 1]
+        dt = max(0, min(end, following["time"], point["time"] + 1.0) - max(start, point["time"]))
+        if not dt:
+            continue
+        powers = point["power_w"].copy()
+        if all(rail in powers for rail in rails):
+            powers["module_three_rail"] = sum(powers[rail] for rail in rails)
+        for rail, watts in powers.items():
+            work[rail] += watts * dt
+            coverage[rail] += dt
+            peaks[rail] = max(peaks[rail], watts)
+    return {
+        rail: {
+            "average_w": joules / coverage[rail],
+            "peak_w": peaks[rail],
+            "coverage_seconds": coverage[rail],
+            "coverage_fraction": coverage[rail] / (end - start),
+            "joules_per_inference": joules / count,
+        }
+        for rail, joules in work.items()
+    }
+
+
+def summarize(result, telemetry):
+    if result["status"] != "complete":
+        return {"status": result["status"], "exit_code": result.get("exit_code")}
+    events = result["events"]
+    markers = {row["event"]: row for row in events if row["event"] != "sample"}
+    samples = [row for row in events if row["event"] == "sample"]
+    ready, begin, finish = (markers[event] for event in ("ready", "begin", "done"))
+    window = [(begin["time"], finish["time"])]
+    active = [point for point in telemetry if during(point, window)]
+    summary = {
+        "status": "complete",
+        "inferences": len(samples),
+        "seconds": finish["time"] - begin["time"],
+        "latency_ms": latencies(samples),
+        "ready_ms": 1000 * (ready["time"] - result["started"]),
+        "idle_rss_kib": ready.get("VmRSS"),
+        "peak_rss_kib": finish.get("VmHWM"),
+        "min_mem_available_kib": min((point["mem_available_kib"] for point in active
+                                      if point["mem_available_kib"] is not None), default=None),
+        "power": energy(telemetry, begin["time"], finish["time"], len(samples)),
+        "temperatures_c": summarize_thermals(telemetry, window),
+        "clocks": clock_and_fan(telemetry, telemetry, window),
+    }
+    mode = result["step"][2]
+    if mode == "cold":
+        summary["first_ms"] = sum(samples[0][phase] for phase in PHASES)
+        summary["startup_to_first_ms"] = 1000 * (samples[0]["time"] - result["started"])
+    if mode == "sustain":
+        summary["drift"] = {}
+        for label, lo, hi in (("first", begin["time"], begin["time"] + 120),
+                              ("last", finish["time"] - 120, finish["time"])):
+            subset = [row for row in samples if lo <= row["time"] <= hi]
+            summary["drift"][label] = {
+                "latency_ms": latencies(subset) if subset else None,
+                "temperatures_c": summarize_thermals(telemetry, [(lo, hi)]),
+                "clocks": clock_and_fan(telemetry, telemetry, [(lo, hi)]),
+            }
+    return summary
+
+
+def aggregate_warm(processes):
+    pooled = [sample for samples in processes for sample in samples]
+    summaries = [latencies(samples) for samples in processes]
+    percentiles = latencies(pooled)
+    return {
+        "samples": len(pooled),
+        "processes": len(processes),
+        "pooled_ms": percentiles,
+        "process_intervals_ms": {
+            phase: {p: interval([run[phase][p] for run in summaries]) for p in values}
+            for phase, values in percentiles.items()
+        },
+    }
+
+
+def paired(runs):
+    groups = defaultdict(dict)
+    metrics = ("ready_ms", "first_ms", "startup_to_first_ms", "idle_rss_kib", "peak_rss_kib")
+    for (ep, n, mode, pair, language), row in runs.items():
+        groups[ep, n, mode].setdefault(pair, {})[language] = row
+    results = {}
+    for (ep, n, mode), pairs in groups.items():
+        differences = defaultdict(list)
+        for pair in pairs.values():
+            python = pair.get("python", {})
+            rust = pair.get("rust", {})
+            if python.get("status") != "complete" or rust.get("status") != "complete":
+                continue
+            for metric in metrics:
+                if python.get(metric) is not None and rust.get(metric) is not None:
+                    differences[metric].append(rust[metric] - python[metric])
+            for phase, values in python["latency_ms"].items():
+                for metric, value in values.items():
+                    differences[f"{phase}.{metric}"].append(rust["latency_ms"][phase][metric] - value)
+        results[f"{ep}-n{n}-{mode}"] = {key: interval(values) for key, values in differences.items()}
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("raw", type=Path)
+    args = parser.parse_args()
+    runs = {}
+    warm_samples = defaultdict(list)
+    path = args.raw / "host-tegrastats.tsv"
+    host = [item for line in path.read_text().splitlines() if (item := host_reading(line))] if path.is_file() else []
+    for step in plan():
+        ep, n, mode, pair, language = step
+        directory = args.raw / f"{ep}-n{n}-{mode}-{pair}-{language}"
+        result_path = directory / "result.json"
+        telemetry_path = directory / "signals.jsonl"
+        if result_path.is_file():
+            result = json.loads(result_path.read_text())
+            samples = [json.loads(line) for line in telemetry_path.read_text().splitlines()
+                       if line.strip()] if telemetry_path.is_file() else []
+            if result["status"] == "complete":
+                if mode == "warm":
+                    warm_samples[f"{ep}-n{n}-{language}"].append(
+                        [row for row in result["events"] if row["event"] == "sample"]
+                    )
+                samples = align_telemetry(samples, host, result["started"], result["events"][-1]["time"])
+            runs[step] = summarize(result, samples)
+        else:
+            runs[step] = {"status": "pending"}
+    ack = args.raw / "ack-on.txt"
+    evidence = clock_evidence(ack.read_text() if ack.is_file() else "", [sensor(row) for row in host])
+    print(json.dumps({"runs": [{"step": step, **data} for step, data in runs.items()],
+                      "clock_evidence": evidence,
+                      "warm": {key: aggregate_warm(group) for key, group in warm_samples.items()},
+                      "paired_rust_minus_python": paired(runs)}, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

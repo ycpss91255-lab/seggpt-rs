@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+#[cfg(feature = "jetson")]
+#[path = "../../../tools/attribution/jetson/rust_worker.rs"]
+mod jetson_worker;
+
 const SIDE: usize = 448;
 const PROMPT_COUNTS: [usize; 4] = [1, 2, 4, 8];
 
@@ -304,7 +308,12 @@ fn run_case(session: &mut Session, case: &Case, out: &Path, dump: bool) -> Resul
 }
 
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    #[cfg(feature = "jetson")]
+    if args.peek().is_some_and(|arg| arg == "--i35-worker") {
+        args.next();
+        return jetson_worker::run(args.collect());
+    }
     let mut dump = false;
     let mut out = None;
     let mut provider = None;
