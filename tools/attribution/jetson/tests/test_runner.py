@@ -22,3 +22,8 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(runner.fresh_ack(20, 19, False))
         self.assertFalse(runner.fresh_ack(20, 21, True))
         self.assertTrue(runner.fresh_ack(20, 21, False))
+
+    def test_host_telemetry_line_preserves_timestamp_and_fields(self):
+        self.assertEqual(runner.host_reading("125.12345\tRAM 1/2MB VDD_IN 40000mW/39000mW\n"),
+                         {"time": 125.12345, "tegrastats": "RAM 1/2MB VDD_IN 40000mW/39000mW"})
+        self.assertIsNone(runner.host_reading("diagnostic without a timestamp\n"))

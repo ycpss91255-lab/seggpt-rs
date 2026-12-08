@@ -13,6 +13,7 @@ from rust.jetson.deployment_summary import (
     clock_and_fan, during, parse_tegrastats, statistics, summarize_thermals,
 )
 from tools.attribution.jetson.protocol import PHASES, latencies, plan
+from tools.attribution.jetson.runner import host_reading
 
 
 # 主矩陣各格固定為三對暖機或五對冷啟動。
@@ -35,12 +36,20 @@ def sensor(item):
     reading["time"] = item["time"]
     reading["power_w"] = {rail: float(value) / 1000
                           for rail, value in re.findall(r"\b([A-Z][A-Z0-9_]*)\s+(\d+(?:\.\d+)?)mW/", raw)}
-    reading["mem_available_kib"] = item["mem_available_kib"]
-    reading["cooling_state"] = {reading["type"]: reading["state"] for reading in item["cooling"].values()}
+    reading["mem_available_kib"] = item.get("mem_available_kib")
+    reading["cooling_state"] = {reading["type"]: reading["state"] for reading in item.get("cooling", {}).values()}
     return reading
 
 
+def align_telemetry(local, host, start, end):
+    readings = [sensor(raw) for raw in host if start - 1 <= raw["time"] <= end + 1]
+    for item in local:
+        readings.append(sensor({"tegrastats": "", **item}))
+    return sorted(readings, key=lambda row: row["time"])
+
+
 def energy(samples, start, end, count):
+    samples = [sample for sample in samples if sample["power_w"]]
     work = defaultdict(float)
     coverage = defaultdict(float)
     peaks = defaultdict(float)
@@ -86,7 +95,8 @@ def summarize(result, telemetry):
         "ready_ms": 1000 * (ready["time"] - result["started"]),
         "idle_rss_kib": ready.get("VmRSS"),
         "peak_rss_kib": finish.get("VmHWM"),
-        "min_mem_available_kib": min((point["mem_available_kib"] for point in active), default=None),
+        "min_mem_available_kib": min((point["mem_available_kib"] for point in active
+                                      if point["mem_available_kib"] is not None), default=None),
         "power": energy(telemetry, begin["time"], finish["time"], len(samples)),
         "temperatures_c": summarize_thermals(telemetry, window),
         "clocks": clock_and_fan(telemetry, telemetry, window),
@@ -136,6 +146,8 @@ def main():
     parser.add_argument("raw", type=Path)
     args = parser.parse_args()
     runs = {}
+    path = args.raw / "host-tegrastats.tsv"
+    host = [item for line in path.read_text().splitlines() if (item := host_reading(line))] if path.is_file() else []
     for step in plan():
         ep, n, mode, pair, language = step
         directory = args.raw / f"{ep}-n{n}-{mode}-{pair}-{language}"
@@ -143,8 +155,10 @@ def main():
         telemetry_path = directory / "signals.jsonl"
         if result_path.is_file():
             result = json.loads(result_path.read_text())
-            samples = [sensor(json.loads(line)) for line in telemetry_path.read_text().splitlines()
+            samples = [json.loads(line) for line in telemetry_path.read_text().splitlines()
                        if line.strip()] if telemetry_path.is_file() else []
+            if result["status"] == "complete":
+                samples = align_telemetry(samples, host, result["started"], result["events"][-1]["time"])
             runs[step] = summarize(result, samples)
         else:
             runs[step] = {"status": "pending"}

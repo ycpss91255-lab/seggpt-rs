@@ -19,3 +19,11 @@ class SummaryTest(unittest.TestCase):
         })
         self.assertEqual(sample["time"], 15.25)
         self.assertEqual(sample["power_w"], {"VDD_IN": 45.0, "VDD_GPU_SOC": 12.4})
+
+    def test_aligns_host_telemetry_while_preserving_system_sample_times(self):
+        local = [{"time": 1.1, "mem_available_kib": 512, "cooling": {}}]
+        host = [{"time": 1.4, "tegrastats": "RAM 1/2MB VDD_IN 45000mW/44000mW"},
+                {"time": 9.0, "tegrastats": "RAM 1/2MB VDD_IN 47000mW/44000mW"}]
+        reading = summary.align_telemetry(local, host, 1.0, 2.0)
+        self.assertEqual([row["time"] for row in reading], [1.1, 1.4])
+        self.assertEqual(reading[1]["power_w"], {"VDD_IN": 45.0})

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep, time, time_ns
 
 from tools.attribution.jetson.protocol import plan
@@ -58,10 +58,18 @@ def system_sample():
     return {"mem_available_kib": int(available), "cooling": cooling}
 
 
-def telemetry(stream, output):
-    for line in stream:
-        output.write(json.dumps({"time": time(), "tegrastats": line.strip(), **system_sample()}) + "\n")
+def host_reading(line):
+    stamp, separator, reading = line.partition("\t")
+    if separator and "RAM " in reading:
+        return {"time": float(stamp), "tegrastats": reading.strip()}
+    return None
+
+
+def telemetry(stop, output):
+    while not stop.is_set():
+        output.write(json.dumps({"time": time(), **system_sample()}) + "\n")
         output.flush()
+        stop.wait(0.5)
 
 
 def execute(step, destination, model, rust):
@@ -79,9 +87,8 @@ def execute(step, destination, model, rust):
         with (destination / "signals.jsonl").open("w") as signals, (
             destination / "stderr.log"
         ).open("w") as errors:
-            sensor = subprocess.Popen(["tegrastats", "--interval", "500"], stdout=subprocess.PIPE,
-                                      stderr=errors, text=True)
-            thread = Thread(target=telemetry, args=(sensor.stdout, signals))
+            stop = Event()
+            thread = Thread(target=telemetry, args=(stop, signals))
             thread.start()
             events = []
             try:
@@ -95,8 +102,7 @@ def execute(step, destination, model, rust):
                             errors.write(line)
                     exit_code = worker.wait()
             finally:
-                sensor.terminate()
-                sensor.wait()
+                stop.set()
                 thread.join()
         result = {"status": "complete" if complete(mode, exit_code, events) else "failed",
                   "model": model.name, "started": started, "exit_code": exit_code, "events": events}
