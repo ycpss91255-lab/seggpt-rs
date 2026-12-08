@@ -117,6 +117,8 @@ def main():
         options = ort.SessionOptions()
         if args.threads is not None or args.ep == "cpu":
             options.intra_op_num_threads = args.threads if args.threads is not None else 32
+        if args.ep == "cpu" and args.threads is not None:
+            options.inter_op_num_threads = 1
         if args.ep != "cpu":
             options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
         session = create_session(ort, path, providers, options)

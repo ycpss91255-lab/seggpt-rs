@@ -240,6 +240,17 @@ fn resolve_model_path(kind: Provider, directory: Option<&Path>, n: usize) -> Res
         .join(format!("seggpt_n{n}.onnx")))
 }
 
+fn parse_cpu_intra_threads(raw: &std::ffi::OsStr) -> Result<usize> {
+    let threads = raw
+        .to_str()
+        .ok_or("invalid CPU intra thread setting")?
+        .parse::<usize>()?;
+    if threads == 0 {
+        return Err("CPU intra thread count must be positive".into());
+    }
+    Ok(threads)
+}
+
 fn create_session(
     environment: &ort::environment::Environment,
     provider: &str,
@@ -280,6 +291,16 @@ fn create_session(
     };
     let path = resolve_model_path(kind, model_dir, n)?;
     let mut builder = Session::builder(environment)?;
+    if kind == Provider::Cpu {
+        if let Some(raw) = std::env::var_os("SEGGPT_CPU_INTRA_THREADS") {
+            let threads = parse_cpu_intra_threads(&raw)?;
+            builder = builder
+                .with_intra_threads(threads)
+                .map_err(|error| error.to_string())?
+                .with_inter_threads(1)
+                .map_err(|error| error.to_string())?;
+        }
+    }
     if kind != Provider::Cpu {
         builder = builder
             .with_config_entry("session.disable_cpu_ep_fallback", "1")
@@ -545,6 +566,16 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{cuda_provider, tensorrt_provider};
+
+    #[test]
+    fn cpu_thread_override_requires_positive_integer() {
+        use std::ffi::OsStr;
+
+        assert_eq!(super::parse_cpu_intra_threads(OsStr::new("4")).unwrap(), 4);
+        for raw in ["0", "-1", "none", ""] {
+            assert!(super::parse_cpu_intra_threads(OsStr::new(raw)).is_err());
+        }
+    }
 
     #[test]
     fn tensorrt_fp16_sets_provider_option_and_uses_separate_engine_cache() {
