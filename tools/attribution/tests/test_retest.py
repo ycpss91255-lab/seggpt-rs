@@ -96,8 +96,8 @@ class RetestTest(unittest.TestCase):
             output = root / "retest"
             submitted = []
 
-            def fake_measure(step, command, destination, *, resume):
-                submitted.append(resume)
+            def fake_measure(step, command, destination, *, resume, require_window):
+                submitted.append((resume, require_window))
                 destination.mkdir()
                 (destination / "result.json").write_text(json.dumps({
                     "host_samples": [
@@ -113,7 +113,7 @@ class RetestTest(unittest.TestCase):
             with (patch.object(desktop, "LOCK", root / "lock"),
                   patch.object(desktop, "run_measurement", side_effect=fake_measure)):
                 self.retest.execute_plan(report, root / "original", output, root, root / "contexts")
-            self.assertEqual(submitted, [True])
+            self.assertEqual(submitted, [(True, True)])
             result, = output.glob("*/result.json")
             self.assertIn("retest", json.loads(result.read_text()))
             self.assertEqual(json.loads(result.read_text())["retest"], {
@@ -127,8 +127,9 @@ class RetestTest(unittest.TestCase):
             root = Path(directory)
             destination = root / "retest" / desktop.Run("rust", "cuda", 1, 0).name
 
-            def fake_measure(step, command, output, *, resume):
+            def fake_measure(step, command, output, *, resume, require_window):
                 self.assertTrue(resume)
+                self.assertTrue(require_window)
                 output.mkdir()
                 samples = [{"seconds": n, "host_busy_usec": n * 2_000_000,
                             "container_cpu_usec": n * 1_000_000} for n in (0, 1)]
@@ -139,8 +140,10 @@ class RetestTest(unittest.TestCase):
             ]}
             with (patch.object(desktop, "LOCK", root / "lock"),
                   patch.object(desktop, "run_measurement", side_effect=fake_measure)):
+                worker = root / "worker"
+                worker.write_bytes(b"worker")
                 self.retest.execute_plan(report, root / "original", destination.parent,
-                                         root, root / "contexts")
+                                         root, root / "contexts", rust_binary=worker)
             result = json.loads((destination / "result.json").read_text())["retest"]
             self.assertEqual(result["reason"], "unverified")
             self.assertEqual(result["external"]["status"], "observed")

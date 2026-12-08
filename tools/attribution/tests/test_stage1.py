@@ -274,6 +274,17 @@ printf '%s\n' "$*" >> "$I31_TEST_STAGES"
         self.assertTrue(resumed[2].startswith("-m tools.attribution.retest "))
         self.assertIn("supplement.exit", resumed[2])
 
+        stages.write_text("")
+        result = subprocess.run(
+            ["bash", scripts / sequence.name, "--resume-retest"],
+            env={**env, "I31_TEST_STAGES": str(stages)},
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        only_retest, = stages.read_text().splitlines()
+        self.assertTrue(only_retest.startswith("-m tools.attribution.retest "))
+        self.assertIn("--rust-binary", only_retest)
+
     def test_local_queue_checks_artifacts_before_skipping_successful_phase(self):
         work, _, env = self.local_fixture()
         scripts = work / "tools/attribution"

@@ -36,15 +36,27 @@ case "${1:-}" in
         fi
         printf '沿用已完成的 GPU 補跑\n'
         ;;
-    *) printf '用法：bash %s [--resume-after-gpu]\n' "$0" >&2; exit 2 ;;
+    --resume-retest)
+        for completed in stage1 supplement; do
+            if [[ ! -s "$track/$completed.exit" || $(cat "$track/$completed.exit") != 0 ]]; then
+                printf '尚未完成 %s\n' "$completed" >&2
+                exit 1
+            fi
+        done
+        printf '沿用已完成的階段一與補測\n'
+        ;;
+    *) printf '用法：bash %s [--resume-after-gpu|--resume-retest]\n' "$0" >&2; exit 2 ;;
 esac
-phase stage1 bash "$repo/tools/attribution/stage1-local-queue.sh" phases
-phase supplement python3 -m tools.attribution.supplement_driver \
-    --workspace "$workspace" --contexts "$gpu/contexts" \
-    --output "$track/supplement" --run
-if [[ ${1:-} == --resume-after-gpu ]]; then
+if [[ ${1:-} != --resume-retest ]]; then
+    phase stage1 bash "$repo/tools/attribution/stage1-local-queue.sh" phases
+    phase supplement python3 -m tools.attribution.supplement_driver \
+        --workspace "$workspace" --contexts "$gpu/contexts" \
+        --output "$track/supplement" --run
+fi
+if [[ -n ${1:-} ]]; then
     phase load-retest python3 -m tools.attribution.retest \
         --source "$gpu/results" --workspace "$workspace" --contexts "$gpu/contexts" \
         --output "$track/retest" --plan "$track/retest-plan.json" \
-        --after-success "$track/supplement.exit" --generate-plan --run
+        --after-success "$track/supplement.exit" --generate-plan --run \
+        --rust-binary "$track/timed-bin/seggpt_rs"
 fi

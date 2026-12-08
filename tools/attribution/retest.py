@@ -1,6 +1,7 @@
 """稽核桌機負載，產生可續跑的低負載配對重測清單。"""
 import argparse
 from dataclasses import asdict
+from hashlib import file_digest
 import json
 import math
 from pathlib import Path
@@ -89,7 +90,7 @@ def await_sequence(status):
         raise RuntimeError("既有桌機佇列未成功結束")
 
 
-def execute_plan(report, source, output, workspace, contexts):
+def execute_plan(report, source, output, workspace, contexts, *, rust_binary=None):
     if output == source or output.is_relative_to(source) or source.is_relative_to(output):
         raise ValueError("重測目錄與原始結果目錄必須各自獨立")
     if not report["runs"]:
@@ -98,19 +99,27 @@ def execute_plan(report, source, output, workspace, contexts):
     threshold = report["external_cores_threshold"]
     if threshold is not None and (not math.isfinite(threshold) or threshold <= 0):
         raise ValueError("外部 CPU 門檻須為正數")
+    rust_hash = None
+    if any(row["language"] == "rust" for row in report["runs"]):
+        if rust_binary is None or not rust_binary.is_file():
+            raise ValueError("Rust 重測須指定已驗證的時間標記執行檔")
+        with rust_binary.open("rb") as worker:
+            rust_hash = file_digest(worker, "sha256").hexdigest()
     with desktop.desktop_lock():
         output.mkdir(parents=True, exist_ok=True)
         for row in report["runs"]:
             step = desktop.Run(**{key: row[key] for key in ("language", "ep", "n", "round")})
             destination = output / step.name
             args = desktop.command(step, workspace / "data", workspace / "output/onnx",
-                                   contexts, destination, nice=True)
-            desktop.run_measurement(step, args, destination, resume=True)
+                                   contexts, destination, nice=True, timed=True, rust_binary=rust_binary)
+            desktop.run_measurement(step, args, destination, resume=True, require_window=True)
             path = destination / "result.json"
             result = json.loads(path.read_text())
             result["retest"] = {
                 "reason": row["reason"], "external": summarize_external(result["host_samples"], threshold),
             }
+            if step.language == "rust":
+                result["retest"]["rust_worker_sha256"] = rust_hash
             desktop.write_json(path, result)
 
 
@@ -126,6 +135,8 @@ def main():
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--contexts", type=Path)
     parser.add_argument("--after-success", type=Path)
+    parser.add_argument("--rust-binary", type=Path, help="以唯讀掛載覆蓋原映像內的 Rust CLI")
+    parser.add_argument("--only-run", help="只選取一個既定跑次，用於實機冒煙驗證")
     args = parser.parse_args()
     source = args.source.resolve()
     report = None
@@ -143,7 +154,15 @@ def main():
     await_sequence(args.after_success)
     if report is None:
         report = json.loads(args.plan.read_text())
-    execute_plan(report, source, args.output.resolve(), args.workspace.resolve(), args.contexts.resolve())
+    if args.only_run:
+        report["runs"] = [
+            row for row in report["runs"]
+            if desktop.Run(**{key: row[key] for key in ("language", "ep", "n", "round")}).name == args.only_run
+        ]
+        if len(report["runs"]) != 1:
+            parser.error("指定的驗證跑次須在清單中且唯一")
+    execute_plan(report, source, args.output.resolve(), args.workspace.resolve(), args.contexts.resolve(),
+                 rust_binary=args.rust_binary.resolve() if args.rust_binary else None)
 
 
 if __name__ == "__main__":
