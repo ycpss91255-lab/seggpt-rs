@@ -1,12 +1,24 @@
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from io import StringIO
 from unittest.mock import patch
 
 from tools.attribution import inference
 
 
 class InferenceTest(unittest.TestCase):
+    def test_worker_marks_only_recorded_iterations(self):
+        events = []
+        common = SimpleNamespace(load=lambda case: None, save_result=lambda *args: None)
+        output = StringIO()
+        output.write = lambda value: events.append(value.strip())
+        with patch.object(inference, "predict", side_effect=lambda *args: (
+                events.append("predict"), None, dict.fromkeys(inference.TIMING_KEYS, 1))):
+            inference.run_cases(common, [{"id": "one", "refs": [1]}], lambda n: None,
+                                Path("out"), warmup=1, samples=2, marker_stream=output)
+        self.assertEqual([event for event in events if event],
+                         ["predict", "I31_INFERENCE_BEGIN", "predict", "predict", "I31_INFERENCE_END"])
     def test_cpu_provider_uses_reference_model_and_no_gpu_provider(self):
         self.assertEqual(inference.session_config(Path("/models"), 2, "cpu"),
                          (Path("/models/seggpt_n2.onnx"), ["CPUExecutionProvider"]))

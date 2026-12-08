@@ -31,6 +31,16 @@ impl Default for Benchmark {
 }
 
 impl Benchmark {
+    fn warm_markers(&self, iteration: usize) -> (bool, bool) {
+        if self.measure {
+            return (false, false);
+        }
+        (
+            iteration == self.warmup,
+            iteration + 1 == self.warmup + self.samples,
+        )
+    }
+
     fn counts(&self) -> Result<(usize, usize)> {
         if self.measure {
             return Ok((0, 1));
@@ -318,6 +328,7 @@ fn run_case(
     let mut session_ms = Vec::with_capacity(samples);
     let mut end_to_end_ms = Vec::with_capacity(samples);
     let (width, height) = case.target.dimensions();
+    let timed = std::env::var_os("SEGGPT_I31_TIMED").is_some();
     println!("執行 {}", case.id);
     if benchmark.measure {
         checkpoint("IDLE", "RUN")?;
@@ -325,6 +336,11 @@ fn run_case(
         io::stdout().flush()?;
     }
     for iteration in 0..warmup + samples {
+        let (begin, end) = benchmark.warm_markers(iteration);
+        if timed && begin {
+            println!("I31_INFERENCE_BEGIN");
+            io::stdout().flush()?;
+        }
         let start = Instant::now();
         let prepared = Prepared::new(case);
         let images = TensorRef::from_array_view((shape, prepared.images.as_slice()))?;
@@ -340,6 +356,10 @@ fn run_case(
         if iteration >= warmup {
             session_ms.push(elapsed);
             end_to_end_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        if timed && end {
+            println!("I31_INFERENCE_END");
+            io::stdout().flush()?;
         }
         if benchmark.measure {
             checkpoint("DONE", "EXIT")?;
@@ -636,6 +656,33 @@ mod model_path_tests {
 #[cfg(test)]
 mod attribution_tests {
     use super::{parse_ep, resolve_model_path, Benchmark, Path};
+
+    #[test]
+    fn warm_markers_wrap_only_recorded_iterations() {
+        let benchmark = Benchmark {
+            warmup: 2,
+            samples: 3,
+            measure: false,
+        };
+        let markers: Vec<_> = (0..5)
+            .map(|iteration| benchmark.warm_markers(iteration))
+            .collect();
+        assert_eq!(
+            markers,
+            vec![
+                (false, false),
+                (false, false),
+                (true, false),
+                (false, false),
+                (false, true),
+            ]
+        );
+        let cold = Benchmark {
+            measure: true,
+            ..benchmark
+        };
+        assert_eq!(cold.warm_markers(0), (false, false));
+    }
 
     #[test]
     fn desktop_counts_preserve_defaults_and_reject_empty_runs() {

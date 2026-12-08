@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -8,6 +9,52 @@ from tools.attribution import desktop
 
 
 class DesktopTest(unittest.TestCase):
+    def test_warm_worker_markers_record_host_window(self):
+        self.assertTrue(callable(getattr(desktop, "measure_warm", None)))
+        program = (
+            "print('執行案例', flush=True); print('I31_INFERENCE_BEGIN', flush=True); "
+            "__import__('time').sleep(.03); print('I31_INFERENCE_END', flush=True)"
+        )
+        with tempfile.TemporaryFile(mode="w+") as log:
+            window = desktop.measure_warm([sys.executable, "-u", "-c", program],
+                                          log, count=100, timeout=5)
+            self.assertEqual(window["inferences"], 100)
+            self.assertEqual(window["gpu_timestamp_offset_minutes"], 0)
+            self.assertGreater(window["end_unix_seconds"], window["start_unix_seconds"])
+            log.seek(0)
+            self.assertIn("執行案例", log.read())
+
+    def test_timestamped_resume_archives_old_completed_runs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp) / "warm"
+            destination.mkdir()
+            result = {"warmup": 5, "statistics": {key: {"samples_ms": [1] * 100}
+                                                  for key in ("session_ms", "end_to_end_ms")}}
+            (destination / "result.json").write_text(json.dumps(result))
+            self.assertTrue(desktop.resume_destination(destination, require_window=True))
+            self.assertEqual(len(list((Path(temp) / "attempts").glob("*/warm/result.json"))), 1)
+            destination.mkdir()
+            result["inference_window"] = {
+                "start_unix_seconds": 100, "end_unix_seconds": 200, "inferences": 100,
+                "gpu_timestamp_offset_minutes": 0,
+            }
+            (destination / "result.json").write_text(json.dumps(result))
+            self.assertFalse(desktop.resume_destination(destination, require_window=True))
+
+    def test_timed_command_uses_original_images_with_readonly_worker_mounts(self):
+        path = Path("/work")
+        for language, mount in (
+            ("python", "/app/tools/attribution/inference.py:ro"),
+            ("rust", "/usr/local/bin/seggpt_rs:ro"),
+        ):
+            step = desktop.Run(language, "cuda", 1, 0)
+            args = desktop.command(step, path, path, path, path, nice=True, timed=True,
+                                   rust_binary=path / "timed-rust")
+            self.assertIn("SEGGPT_I31_TIMED=1", args)
+            self.assertTrue(any(arg.endswith(mount) for arg in args))
+            self.assertIn("seggpt-i31-desktop:python" if language == "python"
+                          else "seggpt-i31-desktop:cli", args)
+
     def test_waits_for_available_memory_and_idle_docker(self):
         self.assertTrue(callable(getattr(desktop, "wait_for_host", None)))
         with (
@@ -125,8 +172,9 @@ class DesktopTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             destination = Path(temp)
             with patch.object(desktop.subprocess, "Popen") as popen:
-                def start(command, *, stdout, stderr):
-                    self.assertIn("--loop-ms=500", command)
+                def start(command, *, stdout, stderr, env):
+                    self.assertIn("--loop-ms=50", command)
+                    self.assertEqual(env["TZ"], "UTC")
                     fields = next(arg for arg in command if arg.startswith("--query-gpu="))
                     for field in ("timestamp", "power.draw", "temperature.gpu", "clocks.sm"):
                         self.assertIn(field, fields)

@@ -3,6 +3,7 @@ import argparse
 from collections import defaultdict
 import os
 from pathlib import Path
+import sys
 from time import perf_counter
 
 from tools.attribution.sampling import latency, load_summary
@@ -61,7 +62,7 @@ def predict(common, session, images):
     }
 
 
-def run_cases(common, cases, session_factory, output, *, warmup, samples):
+def run_cases(common, cases, session_factory, output, *, warmup, samples, marker_stream=None):
     if warmup < 0 or samples < 1:
         raise ValueError("暖機次數須為非負數，量測次數須大於零")
     groups = defaultdict(list)
@@ -76,11 +77,15 @@ def run_cases(common, cases, session_factory, output, *, warmup, samples):
             for _ in range(warmup):
                 predict(common, session, images)
             before = os.getloadavg()[0]
+            if marker_stream is not None:
+                print("I31_INFERENCE_BEGIN", file=marker_stream, flush=True)
             for _ in range(samples):
                 mask, pred, timing = predict(common, session, images)
                 for key, values in timings.items():
                     values.append(timing[key])
                 during.append(os.getloadavg()[0])
+            if marker_stream is not None:
+                print("I31_INFERENCE_END", file=marker_stream, flush=True)
             common.save_result(output, case, mask, pred, {
                 **timings,
                 "warmup": warmup,
@@ -133,7 +138,8 @@ def main():
         return
 
     run_cases(common, cases, session_factory, args.output,
-              warmup=args.warmup, samples=args.samples)
+              warmup=args.warmup, samples=args.samples,
+              marker_stream=sys.stdout if os.getenv("SEGGPT_I31_TIMED") else None)
 
 
 if __name__ == "__main__":

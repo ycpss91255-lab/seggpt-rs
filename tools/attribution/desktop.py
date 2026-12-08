@@ -10,11 +10,11 @@ import shlex
 import subprocess
 import tempfile
 from threading import Event, Thread
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 
 from tools.attribution.cpu_usage import Counters
 from tools.attribution.sampling import latency, load_summary
-from tools.deploy_quant.measure import measure
+from tools.deploy_quant.measure import inference_window, measure
 
 
 EPS = ("cuda", "cuda-tf32", "tensorrt-context")
@@ -22,6 +22,7 @@ COUNTS = (1, 2, 4, 8)
 GIB_KIB = 1024**2
 ROOT = Path(__file__).resolve().parents[2]
 LOCK = ROOT / ".cache/i31-desktop.lock"
+GPU_SAMPLE_PERIOD_MS = 50
 
 
 class HostMemoryPressure(RuntimeError):
@@ -58,7 +59,7 @@ def container(name):
     ]
 
 
-def command(step, data, models, contexts, output, *, nice=False):
+def command(step, data, models, contexts, output, *, nice=False, timed=False, rust_binary=None):
     args = container(step.name)
     args.extend(["-v", f"{data}:/ws/data:ro", "-v", f"{output}:/output",
                  "-e", "SEGGPT_WORKSPACE=/ws", "-e", "SEGGPT_OUTPUT=/output"])
@@ -71,6 +72,13 @@ def command(step, data, models, contexts, output, *, nice=False):
         args.extend(["-v", f"{models}:/models:ro"])
     if step.round:
         args.append("-i")
+    if timed:
+        args.extend(["-e", "SEGGPT_I31_TIMED=1"])
+        if step.language == "python":
+            worker = ROOT / "tools/attribution/inference.py"
+            args.extend(["-v", f"{worker}:/app/tools/attribution/inference.py:ro"])
+        elif rust_binary is not None:
+            args.extend(["-v", f"{rust_binary}:/usr/local/bin/seggpt_rs:ro"])
     if nice:
         args.extend(["--entrypoint", "nice"])
     if step.language == "python":
@@ -196,13 +204,19 @@ def completed_result(result):
     ))
 
 
-def resume_destination(destination):
+def resume_destination(destination, *, require_window=False):
     result = destination / "result.json"
     if result.is_file():
         try:
             data = json.loads(result.read_text())
             if isinstance(data, dict) and completed_result(data):
-                return False
+                if not require_window:
+                    return False
+                window = data["inference_window"]
+                expected = 100 if "warmup" in data else 1
+                if (window["inferences"] == expected and
+                        window["end_unix_seconds"] > window["start_unix_seconds"]):
+                    return False
         except (json.JSONDecodeError, KeyError, TypeError):
             pass
     if destination.exists():
@@ -219,12 +233,13 @@ def monitor_gpu(destination):
     command = [
         "/usr/lib/wsl/lib/nvidia-smi",
         "--query-gpu=timestamp,index,utilization.gpu,memory.used,power.draw,temperature.gpu,clocks.sm,clocks.mem",
-        "--format=csv", "--loop-ms=500",
+        "--format=csv", f"--loop-ms={GPU_SAMPLE_PERIOD_MS}",
     ]
     with samples.open("w") as raw, (destination / "gpu-sampler.log").open("w") as errors:
-        with subprocess.Popen(command, stdout=raw, stderr=errors) as sampler:
+        with subprocess.Popen(command, stdout=raw, stderr=errors, env={**os.environ, "TZ": "UTC"}) as sampler:
             try:
                 yield
+                sleep(3 * GPU_SAMPLE_PERIOD_MS / 1000)
                 if sampler.poll() is not None:
                     raise RuntimeError(f"GPU 取樣程序提早結束，狀態 {sampler.returncode}")
             finally:
@@ -239,7 +254,32 @@ def monitor_gpu(destination):
             raise RuntimeError("nvidia-smi 未輸出 GPU 樣本")
 
 
-def execute(step, args, destination):
+def measure_warm(command_line, log, *, count, timeout):
+    offset = time() - monotonic()
+    markers = []
+    with subprocess.Popen(command_line, stdout=subprocess.PIPE, stderr=log, text=True) as child:
+        def record():
+            for line in child.stdout:
+                if line.rstrip() in ("I31_INFERENCE_BEGIN", "I31_INFERENCE_END"):
+                    markers.append((line.rstrip(), monotonic()))
+                print(line, end="", file=log, flush=True)
+
+        reader = Thread(target=record)
+        reader.start()
+        try:
+            status = child.wait(timeout=timeout)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            reader.join()
+    if status:
+        raise subprocess.CalledProcessError(status, command_line)
+    if [name for name, _ in markers] != ["I31_INFERENCE_BEGIN", "I31_INFERENCE_END"]:
+        raise RuntimeError("暖機後推論起訖標記遺失、重複或順序不符")
+    return inference_window(offset, markers[0][1], markers[1][1], count)
+
+
+def execute(step, args, destination, *, require_window=False):
     destination.mkdir()
     load = None
     try:
@@ -253,7 +293,10 @@ def execute(step, args, destination):
 
                 result = measure(args, timeout=300, resolve_pid=pid, stderr=log)
             else:
-                subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
+                if require_window:
+                    window = measure_warm(args, log, count=100, timeout=600)
+                else:
+                    subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
                 raw = json.loads((destination / f"sweep-n{step.n}" / "latency.json").read_text())
                 if any(len(raw[key]) != 100 for key in ("end_to_end_ms", "session_ms")):
                     raise RuntimeError("暖機後應各有 100 筆樣本")
@@ -261,21 +304,28 @@ def execute(step, args, destination):
                 result = {"warmup": 5, "statistics": {
                     key: latency(raw[key]) for key in timing_keys if key in raw
                 }}
+                if require_window:
+                    result["inference_window"] = window
     finally:
         if load:
             write_json(destination / "host-samples.json", load)
     values = [entry["loadavg_1m"] for entry in load]
     result["host_load"] = load_summary(values[0], values, os.getloadavg()[0])
     result["host_samples"] = load
+    if "inference_window" in result:
+        result["inference_window"]["gpu_sample_period_seconds"] = GPU_SAMPLE_PERIOD_MS / 1000
     write_json(destination / "result.json", result)
 
 
-def run_measurement(step, command_line, destination, *, resume):
-    if resume and not resume_destination(destination):
+def run_measurement(step, command_line, destination, *, resume, require_window=False):
+    if resume and not resume_destination(destination, require_window=require_window):
         return
     while True:
         try:
-            execute(step, command_line, destination)
+            if require_window:
+                execute(step, command_line, destination, require_window=True)
+            else:
+                execute(step, command_line, destination)
             return
         except HostMemoryPressure as error:
             print(f"{step.name}：{error}，等待桌機恢復後重試", flush=True)

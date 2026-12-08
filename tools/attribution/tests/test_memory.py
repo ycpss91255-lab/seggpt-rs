@@ -38,6 +38,10 @@ first_inference(list, run, trim=lambda: None)
         self.assertGreater(result["idle_rss_bytes"], 0)
         self.assertGreater(result["inference_peak_rss_bytes"], result["idle_rss_bytes"])
         self.assertGreaterEqual(result["first_inference_seconds"], result["inference_seconds"])
+        window = result["inference_window"]
+        self.assertEqual(window["inferences"], 1)
+        self.assertAlmostEqual(window["end_unix_seconds"] - window["start_unix_seconds"],
+                               result["inference_seconds"], places=5)
 
     def test_cli_exposes_single_case_rss_worker(self):
         from subprocess import check_output

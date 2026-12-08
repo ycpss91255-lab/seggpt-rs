@@ -1,6 +1,7 @@
 """在共用 Python 環境量測 eager、ORT 配置與外部權重。"""
 import argparse
 from pathlib import Path
+import sys
 
 from tools.attribution import inference, memory
 
@@ -82,7 +83,8 @@ def main():
             trim=trim,
         )
     else:
-        inference.run_cases(common, cases, warmed_setup, args.output, warmup=5, samples=100)
+        inference.run_cases(common, cases, warmed_setup, args.output, warmup=5, samples=100,
+                            marker_stream=sys.stdout)
 
 
 if __name__ == "__main__":
