@@ -27,3 +27,13 @@ class SummaryTest(unittest.TestCase):
         reading = summary.align_telemetry(local, host, 1.0, 2.0)
         self.assertEqual([row["time"] for row in reading], [1.1, 1.4])
         self.assertEqual(reading[1]["power_w"], {"VDD_IN": 45.0})
+
+    def test_pooled_percentiles_and_process_intervals_have_separate_counts(self):
+        def rows(values):
+            return [{"preprocess_ms": value, "session_ms": 1, "postprocess_ms": 1}
+                    for value in values]
+        actual = summary.aggregate_warm([rows([1, 2, 30]), rows([3, 4, 5])])
+        self.assertEqual(actual["samples"], 6)
+        self.assertEqual(actual["processes"], 2)
+        self.assertEqual(actual["pooled_ms"]["end_to_end_ms"]["p50"], 5.5)
+        self.assertEqual(actual["process_intervals_ms"]["end_to_end_ms"]["p50"]["mean"], 5.0)

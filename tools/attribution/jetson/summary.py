@@ -118,6 +118,21 @@ def summarize(result, telemetry):
     return summary
 
 
+def aggregate_warm(processes):
+    pooled = [sample for samples in processes for sample in samples]
+    summaries = [latencies(samples) for samples in processes]
+    percentiles = latencies(pooled)
+    return {
+        "samples": len(pooled),
+        "processes": len(processes),
+        "pooled_ms": percentiles,
+        "process_intervals_ms": {
+            phase: {p: interval([run[phase][p] for run in summaries]) for p in values}
+            for phase, values in percentiles.items()
+        },
+    }
+
+
 def paired(runs):
     groups = defaultdict(dict)
     metrics = ("ready_ms", "first_ms", "startup_to_first_ms", "idle_rss_kib", "peak_rss_kib")
@@ -146,6 +161,7 @@ def main():
     parser.add_argument("raw", type=Path)
     args = parser.parse_args()
     runs = {}
+    warm_samples = defaultdict(list)
     path = args.raw / "host-tegrastats.tsv"
     host = [item for line in path.read_text().splitlines() if (item := host_reading(line))] if path.is_file() else []
     for step in plan():
@@ -158,11 +174,16 @@ def main():
             samples = [json.loads(line) for line in telemetry_path.read_text().splitlines()
                        if line.strip()] if telemetry_path.is_file() else []
             if result["status"] == "complete":
+                if mode == "warm":
+                    warm_samples[f"{ep}-n{n}-{language}"].append(
+                        [row for row in result["events"] if row["event"] == "sample"]
+                    )
                 samples = align_telemetry(samples, host, result["started"], result["events"][-1]["time"])
             runs[step] = summarize(result, samples)
         else:
             runs[step] = {"status": "pending"}
     print(json.dumps({"runs": [{"step": step, **data} for step, data in runs.items()],
+                      "warm": {key: aggregate_warm(group) for key, group in warm_samples.items()},
                       "paired_rust_minus_python": paired(runs)}, ensure_ascii=False, indent=2))
 
 
