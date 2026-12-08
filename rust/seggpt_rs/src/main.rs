@@ -316,6 +316,36 @@ fn checkpoint(marker: &str, next: &str) -> Result<()> {
     Ok(())
 }
 
+struct PhaseSamples {
+    preprocess: Vec<f64>,
+    session: Vec<f64>,
+    postprocess: Vec<f64>,
+    end_to_end: Vec<f64>,
+}
+
+impl PhaseSamples {
+    fn new(samples: usize) -> Self {
+        Self {
+            preprocess: Vec::with_capacity(samples),
+            session: Vec::with_capacity(samples),
+            postprocess: Vec::with_capacity(samples),
+            end_to_end: Vec::with_capacity(samples),
+        }
+    }
+
+    fn record(&mut self, iteration: usize, warmup: usize, times: [Instant; 4]) {
+        if iteration < warmup {
+            return;
+        }
+        let [start, run, returned, end] = times;
+        self.preprocess.push((run - start).as_secs_f64() * 1000.0);
+        self.session.push((returned - run).as_secs_f64() * 1000.0);
+        self.postprocess
+            .push((end - returned).as_secs_f64() * 1000.0);
+        self.end_to_end.push((end - start).as_secs_f64() * 1000.0);
+    }
+}
+
 fn run_case(
     session: &mut Session,
     case: &Case,
@@ -325,8 +355,7 @@ fn run_case(
 ) -> Result<()> {
     let (warmup, samples) = benchmark.counts()?;
     let shape = [case.refs.len(), 3, 2 * SIDE, SIDE];
-    let mut session_ms = Vec::with_capacity(samples);
-    let mut end_to_end_ms = Vec::with_capacity(samples);
+    let mut timing = PhaseSamples::new(samples);
     let (width, height) = case.target.dimensions();
     let timed = std::env::var_os("SEGGPT_I31_TIMED").is_some();
     println!("執行 {}", case.id);
@@ -347,16 +376,13 @@ fn run_case(
         let masks = TensorRef::from_array_view((shape, prepared.labels.as_slice()))?;
         let run = Instant::now();
         let outputs = session.run(ort::inputs!["images" => images, "masks" => masks])?;
-        let elapsed = run.elapsed().as_secs_f64() * 1000.0;
+        let returned = Instant::now();
         let (pred_shape, pred) = outputs["pred"].try_extract_tensor::<f32>()?;
         if pred_shape[..] != [1, 3, SIDE as i64, SIDE as i64] {
             return Err(format!("pred 尺寸異常：{pred_shape:?}").into());
         }
         let mask = postprocess(pred, SIDE, SIDE, width as usize, height as usize);
-        if iteration >= warmup {
-            session_ms.push(elapsed);
-            end_to_end_ms.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
+        timing.record(iteration, warmup, [start, run, returned, Instant::now()]);
         if timed && end {
             println!("I31_INFERENCE_END");
             io::stdout().flush()?;
@@ -379,7 +405,12 @@ fn run_case(
             }
             serde_json::to_writer_pretty(
                 File::create(out.join("latency.json"))?,
-                &json!({"session_ms": session_ms, "end_to_end_ms": end_to_end_ms}),
+                &json!({
+                    "preprocess_ms": timing.preprocess,
+                    "session_ms": timing.session,
+                    "postprocess_ms": timing.postprocess,
+                    "end_to_end_ms": timing.end_to_end,
+                }),
             )?;
         }
     }
@@ -656,6 +687,25 @@ mod model_path_tests {
 #[cfg(test)]
 mod attribution_tests {
     use super::{parse_ep, resolve_model_path, Benchmark, Path};
+
+    #[test]
+    fn phase_samples_record_aligned_boundaries_after_warmup() {
+        use super::PhaseSamples;
+        use std::time::{Duration, Instant};
+
+        let mut samples = PhaseSamples::new(1);
+        let start = Instant::now();
+        let run = start + Duration::from_millis(2);
+        let returned = run + Duration::from_millis(3);
+        let end = returned + Duration::from_millis(5);
+        samples.record(0, 1, [start, run, returned, end]);
+        assert!(samples.end_to_end.is_empty());
+        samples.record(1, 1, [start, run, returned, end]);
+        assert_eq!(samples.preprocess, [2.0]);
+        assert_eq!(samples.session, [3.0]);
+        assert_eq!(samples.postprocess, [5.0]);
+        assert_eq!(samples.end_to_end, [10.0]);
+    }
 
     #[test]
     fn warm_markers_wrap_only_recorded_iterations() {
