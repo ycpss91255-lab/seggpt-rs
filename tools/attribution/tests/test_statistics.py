@@ -19,3 +19,18 @@ class LatencyTest(unittest.TestCase):
             "before": 2, "during": [5, 3], "during_mean": 4,
             "during_max": 5, "after": 4,
         })
+
+
+class PairedBootstrapTest(unittest.TestCase):
+    def test_constant_within_pair_delta_has_no_interval_width(self):
+        result = sampling.paired_median_ci([(10, 8), (100, 98), (1000, 998)])
+        self.assertEqual(result, (-2, -2, -2))
+
+    def test_small_sample_uses_independent_procedure_pairs(self):
+        result = sampling.paired_median_ci([(10, 9), (20, 17), (100, 95)])
+        self.assertEqual(result, (-3, -5, -1))
+
+    def test_rejects_missing_replication_and_nonfinite_values(self):
+        for pairs in ([], [(10, 9)], [(10, 9), (20, float("nan"))]):
+            with self.subTest(pairs=pairs), self.assertRaises(ValueError):
+                sampling.paired_median_ci(pairs)
