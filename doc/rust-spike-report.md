@@ -65,7 +65,7 @@ PyTorch CUDA autocast 僅包住模型 forward，輸出恢復 FP32 後沿用既�
 
 依賴數的盤點單位不同。Trivy 使用同一快照，Python 映像涵蓋可辨識的 OS 和語言套件，Rust 命中來自 OS 套件。手動複製的 ORT、CUDA、cuDNN、TensorRT 函式庫有辨識缺口。pip-audit 分別覆蓋 Conda 的 126/134 與精簡 Python 的 46/48，後者跳過 CUDA 版 torch 與 torchvision。cargo-audit 涵蓋 46 筆 lockfile 依賴。來源為 [部署掃描口徑](deploy-quant.md) 與 `output/i44/summary.md`。
 
-離線模型載入 PoC 以本地標記為觀測值。一般 pickle 模式的 `torch.load` 產生標記 1/1，`weights_only=True` 拒絕 callback（0/1），`onnx.load` 加模型檢查也為 0/1。Rust runtime 可移除 Python，應用 crate 的 `src/**/*.rs` 掃描有 0 行命中 `unsafe`；其相依 crate、ORT、CUDA、cuDNN 與 TensorRT 仍有各自的原生程式碼與安全邊界。來源為 [模型載入與記憶體安全量測](deploy-quant.md)、`output/i44/model-load.json` 與 `output/i44/project-unsafe.txt`。
+離線模型載入 PoC 以本地標記為觀測值。一般 pickle 模式的 `torch.load` 產生標記 1/1，`weights_only=True` 拒絕 callback（0/1），`onnx.load` 加模型檢查也為 0/1。Rust runtime 可移除 Python，目前應用程式原始碼有四行命中 `unsafe`。ORT CUDA arena 統計在 `onnx.rs:201` 呼叫並釋放原生統計表；`memory.rs:43` 透過 ORT C API 停用 CPU arena；`memory.rs:82–86` 宣告及呼叫 glibc `malloc_trim(0)`。相依 crate、ORT、CUDA、cuDNN 與 TensorRT 也各有原生安全邊界。[模型載入 PoC](deploy-quant.md) · [ORT 統計實作](../rust/seggpt_rs/src/onnx.rs#L201) · [記憶體設定實作](../rust/seggpt_rs/src/memory.rs#L43)
 
 ## 正式映像與記憶體（seggpt-rs #9、#10、#14）
 
