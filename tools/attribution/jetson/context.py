@@ -12,19 +12,24 @@ def engine(directory):
     return candidates[0]
 
 
-def build(model, directory):
+def build_provider(directory, *, level, workspace_gib):
+    return "TensorrtExecutionProvider", {
+        "trt_fp16_enable": "False",
+        "trt_builder_optimization_level": str(level),
+        "trt_max_workspace_size": str(workspace_gib * 1024**3),
+        "trt_detailed_build_log": "True",
+        "trt_engine_cache_enable": "True",
+        "trt_engine_cache_path": str(directory),
+    }
+
+
+def build(model, directory, *, level, workspace_gib):
     import onnxruntime as ort
 
     directory.mkdir(parents=True, exist_ok=True)
     options = ort.SessionOptions()
     options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-    provider = ("TensorrtExecutionProvider", {
-        "trt_fp16_enable": "False",
-        "trt_builder_optimization_level": "0",
-        "trt_max_workspace_size": str(2 * 1024**3),
-        "trt_engine_cache_enable": "True",
-        "trt_engine_cache_path": str(directory),
-    })
+    provider = build_provider(directory, level=level, workspace_gib=workspace_gib)
     session = ort.InferenceSession(str(model), sess_options=options, providers=[provider])
     if session.get_providers()[0] != provider[0]:
         raise RuntimeError(f"TensorRT EP 載入失敗：{session.get_providers()}")
@@ -59,9 +64,13 @@ def main():
     parser.add_argument("engine_dir", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--build", type=Path)
+    parser.add_argument("--builder-level", type=int, choices=range(6), default=0)
+    parser.add_argument("--workspace-gib", type=int, default=2)
     args = parser.parse_args()
+    if args.workspace_gib < 1:
+        parser.error("--workspace-gib 必須為正整數")
     if args.build:
-        build(args.build, args.engine_dir)
+        build(args.build, args.engine_dir, level=args.builder_level, workspace_gib=args.workspace_gib)
     wrap(args.n, engine(args.engine_dir), args.output)
 
 

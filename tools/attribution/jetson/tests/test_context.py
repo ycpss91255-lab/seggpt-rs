@@ -16,3 +16,12 @@ class ContextTest(unittest.TestCase):
             (root / "graph_1_sm87.engine").touch()
             with self.assertRaisesRegex(ValueError, "2"):
                 context.engine(root)
+
+    def test_records_explicit_experimental_builder_options(self):
+        provider, options = context.build_provider(Path("engine"), level=3, workspace_gib=16)
+        self.assertEqual(provider, "TensorrtExecutionProvider")
+        self.assertEqual(options["trt_builder_optimization_level"], "3")
+        self.assertEqual(options["trt_max_workspace_size"], str(16 * 1024**3))
+        self.assertEqual(options["trt_fp16_enable"], "False")
+        self.assertEqual(options["trt_engine_cache_enable"], "True")
+        self.assertEqual(options["trt_detailed_build_log"], "True")
