@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -47,20 +48,51 @@ class DesktopReportTest(unittest.TestCase):
         self.assertIn("| rust | cuda | 1 | 缺結果 |", report)
         self.assertIn("| rust | cuda-tf32 | 1 | 未執行 |", report)
 
-    def test_gpu_summary_preserves_phase_and_omits_unavailable_values(self):
+    def test_gpu_summary_selects_window_and_integrates_only_inference_time(self):
         warm = run_directory(self.root, "python", 0)
         cold = run_directory(self.root, "python", 1)
         header = ("timestamp, index, power.draw [W], temperature.gpu, "
                   "clocks.current.sm [MHz], clocks.current.memory [MHz]\n")
         warm_csv = header + (
-            "2026/12/07 00:00:00.000, 0, 10.0 W, 40, 100 MHz, [N/A]\n"
-            "2026/12/07 00:00:00.500, 0, 30.0 W, 44, 300 MHz, [N/A]\n"
+            "2026/12/07 00:00:00.000, 0, 10 W, 10, 50 MHz, [N/A]\n"
+            "2026/12/07 00:00:00.500, 0, 30 W, 40, 100 MHz, [N/A]\n"
+            "2026/12/07 00:00:01.000, 0, 50 W, 44, 300 MHz, [N/A]\n"
+            "2026/12/07 00:00:01.500, 0, 70 W, 90, 700 MHz, [N/A]\n"
         )
         (warm / "gpu-samples.csv").write_text(warm_csv)
+        epoch = datetime(2026, 12, 7, tzinfo=timezone.utc).timestamp()
+        (warm / "result.json").write_text(json.dumps({
+            "warmup": 5,
+            "statistics": {key: {"samples_ms": [500, 500]}
+                           for key in ("end_to_end_ms", "session_ms")},
+            "inference_window": {
+                "start_unix_seconds": epoch + 0.25, "end_unix_seconds": epoch + 1.25,
+                "inferences": 2, "gpu_timestamp_offset_minutes": 0,
+            },
+        }))
         (cold / "gpu-samples.csv").write_text(
             header + "2026/12/07 00:01:00.000, 0, 60 W, 50, 500 MHz, 700 MHz\n")
 
         report = self.report.render(self.root)
-        self.assertIn("| python | cuda | 1 | 延遲 | 2 | 20 / 30 (2) | 42 / 44 (2) | 200 / 300 (2) | — |", report)
-        self.assertIn("| python | cuda | 1 | 冷啟動 | 1 | 60 / 60 (1) | 50 / 50 (1) | 500 / 500 (1) | 700 / 700 (1) |", report)
+        self.assertIn("| python | cuda | 1 | 延遲 | 2 | 40 / 50 (2) | 42 / 44 (2) | 200 / 300 (2) | — | 20 (2) |", report)
+        self.assertIn("| python | cuda | 1 | 冷啟動 | 0 | — | — | — | — | — | 缺推論時間戳 1", report)
         self.assertEqual((warm / "gpu-samples.csv").read_text(), warm_csv)
+
+    def test_energy_requires_bracketing_without_interpolating_missing_power(self):
+        epoch = datetime(2026, 12, 7, tzinfo=timezone.utc).timestamp()
+        self.assertTrue(callable(getattr(self.report, "infer_gpu", None)))
+        directory = run_directory(self.root, "python", 0)
+        (directory / "result.json").write_text(json.dumps({"inference_window": {
+            "start_unix_seconds": epoch + 0.1, "end_unix_seconds": epoch + 0.9,
+            "inferences": 1, "gpu_timestamp_offset_minutes": 0,
+        }}))
+        (directory / "gpu-samples.csv").write_text(
+            "timestamp,power.draw [W],temperature.gpu\n"
+            "2026/12/07 00:00:00.000,N/A,40\n"
+            "2026/12/07 00:00:00.500,50,41\n"
+            "2026/12/07 00:00:01.000,60,42\n"
+        )
+        metrics = self.report.infer_gpu(directory)
+        self.assertEqual(metrics["values"]["power.draw"], [50])
+        self.assertIsNone(metrics["joules"])
+        self.assertEqual(metrics["status"], "功耗覆蓋不足")
