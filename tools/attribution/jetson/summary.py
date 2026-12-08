@@ -41,6 +41,22 @@ def sensor(item):
     return reading
 
 
+def clock_evidence(ack, samples):
+    cpu = [int(value) / 1000 for value in re.findall(r"^cpu\d+:.*?CurrentFreq=(\d+)", ack, re.M)]
+    snapshot = {"cpu": mean(cpu) if cpu else None}
+    for domain in ("gpu", "emc"):
+        match = re.search(rf"^{domain.upper()} .*?CurrentFreq=(\d+)", ack, re.M)
+        snapshot[domain] = int(match[1]) / 1e6 if match else None
+    return {
+        "ack_current_mhz": snapshot,
+        "tegrastats_samples": {
+            domain: sum(domain in reading["frequency_mhz"] for reading in samples)
+            for domain in snapshot
+        },
+        "tegrastats_total": len(samples),
+    }
+
+
 def align_telemetry(local, host, start, end):
     readings = [sensor(raw) for raw in host if start - 1 <= raw["time"] <= end + 1]
     for item in local:
@@ -182,7 +198,10 @@ def main():
             runs[step] = summarize(result, samples)
         else:
             runs[step] = {"status": "pending"}
+    ack = args.raw / "ack-on.txt"
+    evidence = clock_evidence(ack.read_text() if ack.is_file() else "", [sensor(row) for row in host])
     print(json.dumps({"runs": [{"step": step, **data} for step, data in runs.items()],
+                      "clock_evidence": evidence,
                       "warm": {key: aggregate_warm(group) for key, group in warm_samples.items()},
                       "paired_rust_minus_python": paired(runs)}, ensure_ascii=False, indent=2))
 

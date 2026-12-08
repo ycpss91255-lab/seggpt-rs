@@ -37,3 +37,17 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(actual["processes"], 2)
         self.assertEqual(actual["pooled_ms"]["end_to_end_ms"]["p50"], 5.5)
         self.assertEqual(actual["process_intervals_ms"]["end_to_end_ms"]["p50"]["mean"], 5.0)
+
+    def test_separates_locked_clock_snapshot_from_continuous_sampling(self):
+        ack = ("cpu0: Online=1 MinFreq=2201600 MaxFreq=2201600 CurrentFreq=2201600\n"
+               "GPU MinFreq=1300500000 MaxFreq=1300500000 CurrentFreq=1300500000\n"
+               "EMC MinFreq=204000000 MaxFreq=3199000000 CurrentFreq=3199000000 FreqOverride=1\n")
+        samples = [
+            summary.sensor({"time": 1, "tegrastats": "CPU [1%@2201] GR3D_FREQ 99%"}),
+            summary.sensor({"time": 2, "tegrastats": "GR3D_FREQ 80%@[1300,1300] EMC_FREQ 17%@3199"}),
+        ]
+        self.assertEqual(summary.clock_evidence(ack, samples), {
+            "ack_current_mhz": {"cpu": 2201.6, "gpu": 1300.5, "emc": 3199.0},
+            "tegrastats_samples": {"cpu": 1, "gpu": 1, "emc": 1},
+            "tegrastats_total": 2,
+        })
