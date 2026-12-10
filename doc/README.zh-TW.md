@@ -69,7 +69,7 @@ just jetson-build
 
 ## 精度與效能
 
-在 RTX 5070 Ti 上，Rust CUDA 與 TensorRT FP32 對 PyTorch FP32 的遮罩像素一致率均有 36/36 案達到 ≥0.999。桌機雙參考 sweep 的端到端中位數為 CUDA 239.03 ms、預建 TensorRT 204.76 ms。Orin 的精度與延遲另見 Jetson 文件。 [桌機量測報告](rust-spike-report.md) · [執行映像量測](rust-runtime.md)
+在 RTX 5070 Ti 上，Rust CUDA 與 TensorRT FP32 對 PyTorch FP32 的遮罩像素一致率均有 36/36 案達到 ≥0.999。桌機雙參考 sweep 的端到端中位數為 CUDA 239.03 ms、預建 TensorRT 204.76 ms。Orin 的精度與延遲另見 Jetson 文件。 這組 CUDA 與 TensorRT 的差值來自同一 Rust 應用切換推論引擎。 [桌機量測報告](rust-spike-report.md) · [執行映像量測](rust-runtime.md) · [Rust 應用與部署](benefits-rust.md) · [推論引擎與載入](benefits-engine.md)
 
 ## 授權
 

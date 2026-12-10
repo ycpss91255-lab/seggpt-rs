@@ -69,7 +69,7 @@ just jetson-build
 
 ## 精度と性能
 
-RTX 5070 Ti では Rust の CUDA と TensorRT FP32 の両方で、全 36 ケースのマスクが PyTorch FP32 とのピクセル一致率 ≥0.999 を達成しました。参照 2 組のデスクトップ sweep では、処理全体の中央値は CUDA で 239.03 ms、ビルド済み TensorRT で 204.76 ms でした。Orin の精度と処理時間は Jetson ガイドを参照してください。 [デスクトップの測定結果](rust-spike-report.md) · [実行イメージの測定結果](rust-runtime.md)
+RTX 5070 Ti では Rust の CUDA と TensorRT FP32 の両方で、全 36 ケースのマスクが PyTorch FP32 とのピクセル一致率 ≥0.999 を達成しました。参照 2 組のデスクトップ sweep では、処理全体の中央値は CUDA で 239.03 ms、ビルド済み TensorRT で 204.76 ms でした。Orin の精度と処理時間は Jetson ガイドを参照してください。 この CUDA と TensorRT の差は、同じ Rust アプリケーションで推論エンジンを切り替えた場合の測定値です。 [デスクトップの測定結果](rust-spike-report.md) · [実行イメージの測定結果](rust-runtime.md) · [Rust アプリケーションとデプロイ](benefits-rust.md) · [推論エンジンと読み込み](benefits-engine.md)
 
 ## ライセンス
 

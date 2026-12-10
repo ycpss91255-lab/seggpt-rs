@@ -2,7 +2,7 @@
 
 **可以將 SegGPT 的推論後端重構為 Rust。** 桌機正式部署採固定 prompt 數的 ONNX 與預建 TensorRT EP FP32。Rust API 已驗證 instance、semantic 與多類別行為，正式映像與 CI 已落地。Jetson AGX Orin 已完成實機驗證，部署取捨見下文。[Rust 重構主議題 #1](https://github.com/ycpss91255-lab/seggpt-rs/issues/1)、[Jetson 實機驗證 #11](https://github.com/ycpss91255-lab/seggpt-rs/issues/11)
 
-seggpt-rs #12（原 seggpt #44）的受測 Rust 配置曾比 Python 有更高的閒置 RSS。seggpt-rs #14（原 seggpt #54）的 Rust CUDA 實驗中，`malloc_trim(0)` 使閒置匿名頁由 1,364.5 降至 252.8 MiB（減少 1,111.7 MiB），顯示差額主要是 allocator 已釋放但仍駐留的頁面。正式映像以 `malloc_trim(0)` 將可回收頁面交還系統，TensorRT 採預建 EPContext engine 以縮短初始化。重測中，兩種正式 Rust 配置的閒置及觀測峰值 RSS 都低於同輪精簡 Python。[Rust 記憶體與冷啟動](rust-memory.md)
+seggpt-rs #12（原 seggpt #44）的受測 Rust 配置曾比 Python 有更高的閒置 RSS。seggpt-rs #14（原 seggpt #54）的 Rust CUDA 實驗中，`malloc_trim(0)` 使閒置匿名頁由 1,364.5 降至 252.8 MiB（減少 1,111.7 MiB），顯示差額主要是 allocator 已釋放但仍駐留的頁面。正式映像以 `malloc_trim(0)` 將可回收頁面交還系統，TensorRT 採預建 EPContext engine 以縮短初始化。該批部署比較同時更換 PyTorch eager、ORT 與載入策略。各項語言配對採 #31 同引擎與同 allocator 的量測。[Rust 記憶體與冷啟動](rust-memory.md)
 
 ## ONNX 匯出與遮罩一致率
 
@@ -65,13 +65,13 @@ PyTorch CUDA autocast 僅包住模型 forward，輸出恢復 FP32 後沿用既�
 
 依賴數的盤點單位不同。Trivy 使用同一快照，Python 映像涵蓋可辨識的 OS 和語言套件，Rust 命中來自 OS 套件。手動複製的 ORT、CUDA、cuDNN、TensorRT 函式庫有辨識缺口。pip-audit 分別覆蓋 Conda 的 126/134 與精簡 Python 的 46/48，後者跳過 CUDA 版 torch 與 torchvision。cargo-audit 涵蓋 46 筆 lockfile 依賴。來源為 [部署掃描口徑](deploy-quant.md) 與 `output/i44/summary.md`。
 
-離線模型載入 PoC 以本地標記為觀測值。一般 pickle 模式的 `torch.load` 產生標記 1/1，`weights_only=True` 拒絕 callback（0/1），`onnx.load` 加模型檢查也為 0/1。Rust runtime 可移除 Python，應用 crate 的 `src/**/*.rs` 掃描有 0 行命中 `unsafe`；其相依 crate、ORT、CUDA、cuDNN 與 TensorRT 仍有各自的原生程式碼與安全邊界。來源為 [模型載入與記憶體安全量測](deploy-quant.md)、`output/i44/model-load.json` 與 `output/i44/project-unsafe.txt`。
+離線模型載入 PoC 以本地標記為觀測值。一般 pickle 模式的 `torch.load` 產生標記 1/1，`weights_only=True` 拒絕 callback（0/1），`onnx.load` 加模型檢查也為 0/1。Rust runtime 可移除 Python，目前應用程式原始碼有四行命中 `unsafe`。ORT CUDA arena 統計在 `onnx.rs:201` 呼叫並釋放原生統計表；`memory.rs:43` 透過 ORT C API 停用 CPU arena；`memory.rs:82–86` 宣告及呼叫 glibc `malloc_trim(0)`。相依 crate、ORT、CUDA、cuDNN 與 TensorRT 也各有原生安全邊界。[模型載入 PoC](deploy-quant.md) · [ORT 統計實作](../rust/seggpt_rs/src/onnx.rs#L201) · [記憶體設定實作](../rust/seggpt_rs/src/memory.rs#L43)
 
 ## 正式映像與記憶體（seggpt-rs #9、#10、#14）
 
 API、映像與 CI、記憶體重測分別對應原 seggpt #39、#40、#54。
 
-沿用 seggpt-rs #12 的桌機量測口徑，在 RTX 5070 Ti／WSL2 以同一個 N=1 案例交替量測，取三輪中位數。冷啟動從程序啟動計至首次推論完成，扣除量測握手等待。RSS 峰值為取樣期間觀測值。映像大小為 Docker 本機占用，模型和 engine 由工作區掛載。[正式 runtime 重測](rust-memory.md#正式-runtime-的-44-口徑重測)、`output/i54/official-runtime/{images,medians}.json`
+此批歷史部署對照同時更換語言、引擎及載入策略，冷啟動和 RSS 的差值描述整套部署配置。沿用 seggpt-rs #12 的桌機量測口徑，在 RTX 5070 Ti／WSL2 以同一個 N=1 案例交替量測，取三輪中位數。冷啟動從程序啟動計至首次推論完成，扣除量測握手等待。RSS 峰值為取樣期間觀測值。映像大小為 Docker 本機占用，模型和 engine 由工作區掛載。[正式 runtime 重測](rust-memory.md#正式-runtime-的-44-口徑重測)、`output/i54/official-runtime/{images,medians}.json`
 
 | 部署配置 | 映像（GB） | 冷啟動（s） | 閒置 RSS（MiB） | 觀測峰值 RSS（MiB） | 首次推論（s） |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -85,9 +85,8 @@ N=1 與 N=2 的正式外置 engine 合計約 3.05 GB，部署時須匹配目標 
 
 ## 收益歸因
 
-Python 也能透過 ONNX 採用 ORT CUDA 或 TensorRT，並在 session 建立後以 glibc 的 `malloc_trim(0)` 回收 allocator 已釋放但仍駐留的頁面。同為 ORT CUDA FP32 時，N=1 的 Python／Rust `session.run` 中位數相近，分別為 113.43／113.77 ms。穩態推論延遲隨引擎與精度配置而變。Python＋ORT CUDA 的 allocator 配對重測中，原 allocator 的冷啟動為 11.25 s，加 trim 後閒置 RSS 為 552.8 MiB。正式 Rust CUDA 的冷啟動為 10.69 s，使用另一個映像，兩者差距包含映像和函式庫差異。Python＋ORT 的部署映像大小與 CVE 均未量測。[桌機推論延遲](#桌機推論延遲)、[allocator 配對與正式映像重測](rust-memory.md)
-
-Rust 部署可移除 Python runtime 與 pip 依賴，以單一應用執行檔交付，並由 Rust 在應用層提供記憶體安全保證。ORT 與 GPU provider 的原生函式庫仍隨映像交付，模型及 engine 另行掛載。[Rust runtime](rust-runtime.md)、[正式映像重測](rust-memory.md)
+- Rust 應用的交付形式、語言層記憶體安全，以及同引擎、同 allocator 下的應用端到端與 ORT session 對照。 [Rust 應用與部署的貢獻](benefits-rust.md)
+- Python 也可採用的 ORT、CUDA-TF32、TensorRT EPContext、glibc 回收與外部權重。 [推論引擎與載入策略的貢獻](benefits-engine.md)
 
 ## 阻礙與處理
 

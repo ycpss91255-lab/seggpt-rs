@@ -1,0 +1,394 @@
+"""產生並依序執行桌機的成對量測。預設只輸出命令。"""
+import argparse
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+import fcntl
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+from threading import Event, Thread
+from time import monotonic, sleep, time
+
+from tools.attribution.cpu_usage import Counters
+from tools.attribution.sampling import latency, load_summary
+from tools.deploy_quant.measure import inference_window, measure
+
+
+EPS = ("cuda", "cuda-tf32", "tensorrt-context")
+COUNTS = (1, 2, 4, 8)
+GIB_KIB = 1024**2
+ROOT = Path(__file__).resolve().parents[2]
+LOCK = ROOT / ".cache/i31-desktop.lock"
+GPU_SAMPLE_PERIOD_MS = 50
+
+
+class HostMemoryPressure(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Run:
+    language: str
+    ep: str
+    n: int
+    round: int
+
+    @property
+    def name(self):
+        return f"seggpt-i31-desktop-{self.language}-{self.ep}-n{self.n}-r{self.round}"
+
+
+def plan():
+    return [
+        Run(language, ep, n, repeat)
+        for repeat in range(4)
+        for n in COUNTS
+        for ep in EPS
+        for language in (("python", "rust") if repeat % 2 == 0 else ("rust", "python"))
+    ]
+
+
+def container(name):
+    return [
+        "docker", "run", "--rm", "--runtime", "runc", "--name", name,
+        "--device", "/dev/dxg", "-v", "/usr/lib/wsl:/usr/lib/wsl:ro",
+        "--network", "none", "--label", "seggpt.desktop=i31",
+    ]
+
+
+def command(step, data, models, contexts, output, *, nice=False, timed=False, rust_binary=None):
+    args = container(step.name)
+    args.extend(["-v", f"{data}:/ws/data:ro", "-v", f"{output}:/output",
+                 "-e", "SEGGPT_WORKSPACE=/ws", "-e", "SEGGPT_OUTPUT=/output"])
+    model_dir = "/models"
+    if step.ep == "tensorrt-context":
+        model_dir = "/contexts"
+        args.extend(["-v", f"{contexts}:/contexts:ro", "-w", model_dir,
+                     "-e", "NVIDIA_TF32_OVERRIDE=0"])
+    else:
+        args.extend(["-v", f"{models}:/models:ro"])
+    if step.round:
+        args.append("-i")
+    if timed:
+        args.extend(["-e", "SEGGPT_I31_TIMED=1"])
+        if step.language == "python":
+            worker = ROOT / "tools/attribution/inference.py"
+            args.extend(["-v", f"{worker}:/app/tools/attribution/inference.py:ro"])
+        elif rust_binary is not None:
+            args.extend(["-v", f"{rust_binary}:/usr/local/bin/seggpt_rs:ro"])
+    if nice:
+        args.extend(["--entrypoint", "nice"])
+    if step.language == "python":
+        args.extend(["-e", "PYTHONPATH=/app:/opt/python", "seggpt-i31-desktop:python"])
+        if nice:
+            args.extend(["-n", "10", "python3", "-m", "tools.attribution.inference"])
+        args.extend(["--models", model_dir, "--ep", step.ep, "--sweep", str(step.n)])
+        if step.round:
+            return args + ["--measure-case", f"sweep-n{step.n}"]
+    else:
+        args.append("seggpt-i31-desktop:cli")
+        if nice:
+            args.extend(["-n", "10", "seggpt_rs"])
+        args.extend(["--model-dir", model_dir, "--ep", step.ep, "--sweep", "--n", str(step.n)])
+        if step.round:
+            return args + ["--measure", "--output", "/output"]
+    return args + ["--warmup", "5", "--samples", "100", "--output", "/output"]
+
+
+def prebuild_command(n, models, contexts, output):
+    name = f"seggpt-i31-desktop-prebuild-n{n}"
+    return container(name) + [
+        "-e", "NVIDIA_TF32_OVERRIDE=0", "-e", "PYTHONPATH=/repo:/opt/python",
+        "-v", f"{ROOT}:/repo:ro", "-v", f"{models}:/models:ro",
+        "-v", f"{contexts}:/contexts", "-v", f"{output}:/output",
+        "--entrypoint", "python3", "seggpt-i31-desktop:python",
+        "-m", "tools.attribution.prebuild_context", "/models", "/contexts", str(n),
+    ]
+
+
+def available_kib(meminfo):
+    return next(int(line.split()[1]) for line in meminfo.splitlines()
+                if line.startswith("MemAvailable:"))
+
+
+def require_memory(available):
+    if available < 6 * GIB_KIB:
+        raise HostMemoryPressure(f"WSL 可用記憶體低於 6 GiB：{available / GIB_KIB:.2f} GiB")
+
+
+def host_memory_kib():
+    return available_kib(Path("/proc/meminfo").read_text())
+
+
+def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0):
+    quiet_since = None
+    while True:
+        now = monotonic()
+        quiet = (host_memory_kib() >= start_gib * GIB_KIB
+                 and (max_load is None or os.getloadavg()[0] <= max_load)
+                 and not subprocess.check_output(["docker", "ps", "-q"], text=True, timeout=15).strip())
+        if quiet:
+            if quiet_since is None:
+                quiet_since = now
+            if now - quiet_since >= quiet_seconds:
+                return
+        else:
+            quiet_since = None
+        sleep(5)
+
+
+@contextmanager
+def desktop_lock():
+    LOCK.parent.mkdir(exist_ok=True)
+    inherited = os.environ.get("SEGGPT_I31_LOCK_FD")
+    handle = nullcontext(int(inherited)) if inherited else LOCK.open("a")
+    with handle as lock_file:
+        if inherited and not os.path.samestat(os.fstat(lock_file), LOCK.stat()):
+            raise RuntimeError("繼承的 fd 未指向桌機佇列鎖")
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def monitor(name, *, start_gib):
+    wait_for_host(start_gib, max_load=2, quiet_seconds=60)
+    stop = Event()
+    errors = []
+    observations = []
+    start = monotonic()
+    counters = Counters(name)
+
+    def sample():
+        while not stop.is_set():
+            available = host_memory_kib()
+            try:
+                require_memory(available)
+            except HostMemoryPressure as error:
+                errors.append(error)
+                subprocess.run(["docker", "kill", name], capture_output=True, timeout=15)
+                return
+            cpu = counters.snapshot()
+            observations.append({"seconds": monotonic() - start,
+                                 "available_kib": available, "loadavg_1m": os.getloadavg()[0], **cpu})
+            stop.wait(0.25)
+
+    thread = Thread(target=sample, daemon=True)
+    thread.start()
+    try:
+        yield observations
+    finally:
+        stop.set()
+        thread.join()
+        subprocess.run(["docker", "stop", "--time", "1", name], capture_output=True, timeout=15)
+        if errors:
+            raise errors[0]
+
+
+def write_json(path, data):
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    pending.replace(path)
+
+
+def completed_result(result):
+    if "warmup" in result:
+        statistics = result["statistics"]
+        return result["warmup"] == 5 and all(
+            len(statistics[key]["samples_ms"]) == 100 for key in ("end_to_end_ms", "session_ms")
+        )
+    return all(result[key] > 0 for key in (
+        "first_inference_seconds", "inference_seconds", "idle_rss_bytes", "inference_peak_rss_bytes",
+    ))
+
+
+def resume_destination(destination, *, require_window=False):
+    result = destination / "result.json"
+    if result.is_file():
+        try:
+            data = json.loads(result.read_text())
+            if isinstance(data, dict) and completed_result(data):
+                if not require_window:
+                    return False
+                window = data["inference_window"]
+                expected = 100 if "warmup" in data else 1
+                if (window["inferences"] == expected and
+                        window["end_unix_seconds"] > window["start_unix_seconds"]):
+                    return False
+        except (json.JSONDecodeError, KeyError, TypeError):
+            pass
+    if destination.exists():
+        attempts = destination.parent / "attempts"
+        attempts.mkdir(exist_ok=True)
+        archive = Path(tempfile.mkdtemp(dir=attempts))
+        destination.rename(archive / destination.name)
+    return True
+
+
+@contextmanager
+def monitor_gpu(destination):
+    samples = destination / "gpu-samples.csv"
+    command = [
+        "/usr/lib/wsl/lib/nvidia-smi",
+        "--query-gpu=timestamp,index,utilization.gpu,memory.used,power.draw,temperature.gpu,clocks.sm,clocks.mem",
+        "--format=csv", f"--loop-ms={GPU_SAMPLE_PERIOD_MS}",
+    ]
+    with samples.open("w") as raw, (destination / "gpu-sampler.log").open("w") as errors:
+        with subprocess.Popen(command, stdout=raw, stderr=errors, env={**os.environ, "TZ": "UTC"}) as sampler:
+            try:
+                yield
+                sleep(3 * GPU_SAMPLE_PERIOD_MS / 1000)
+                if sampler.poll() is not None:
+                    raise RuntimeError(f"GPU 取樣程序提早結束，狀態 {sampler.returncode}")
+            finally:
+                if sampler.poll() is None:
+                    sampler.terminate()
+                    try:
+                        sampler.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        sampler.kill()
+    with samples.open() as raw:
+        if not next(raw, "").startswith("timestamp,") or not next(raw, "").strip():
+            raise RuntimeError("nvidia-smi 未輸出 GPU 樣本")
+
+
+def measure_warm(command_line, log, *, count, timeout):
+    offset = time() - monotonic()
+    markers = []
+    with subprocess.Popen(command_line, stdout=subprocess.PIPE, stderr=log, text=True) as child:
+        def record():
+            for line in child.stdout:
+                if line.rstrip() in ("I31_INFERENCE_BEGIN", "I31_INFERENCE_END"):
+                    markers.append((line.rstrip(), monotonic()))
+                print(line, end="", file=log, flush=True)
+
+        reader = Thread(target=record)
+        reader.start()
+        try:
+            status = child.wait(timeout=timeout)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            reader.join()
+    if status:
+        raise subprocess.CalledProcessError(status, command_line)
+    if [name for name, _ in markers] != ["I31_INFERENCE_BEGIN", "I31_INFERENCE_END"]:
+        raise RuntimeError("暖機後推論起訖標記遺失、重複或順序不符")
+    return inference_window(offset, markers[0][1], markers[1][1], count)
+
+
+def gpu_start_temperature():
+    output = subprocess.check_output([
+        "/usr/lib/wsl/lib/nvidia-smi", "--query-gpu=timestamp,temperature.gpu",
+        "--format=csv,noheader,nounits",
+    ], text=True, timeout=10, env={**os.environ, "TZ": "UTC"})
+    row, = output.strip().splitlines()
+    timestamp, temperature = (value.strip() for value in row.split(","))
+    return {"timestamp_utc": timestamp, "temperature_c": float(temperature)}
+
+
+def execute(step, args, destination, *, require_window=False):
+    destination.mkdir()
+    load = None
+    try:
+        with ((destination / "container.log").open("w") as log,
+              monitor(step.name, start_gib=8) as load, monitor_gpu(destination)):
+            if step.round:
+                def pid():
+                    return int(subprocess.check_output([
+                        "docker", "inspect", "--format", "{{.State.Pid}}", step.name,
+                    ], text=True, timeout=10))
+
+                result = measure(args, timeout=300, resolve_pid=pid, stderr=log)
+            else:
+                if require_window:
+                    gpu_before = gpu_start_temperature()
+                    window = measure_warm(args, log, count=100, timeout=600)
+                else:
+                    subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
+                raw = json.loads((destination / f"sweep-n{step.n}" / "latency.json").read_text())
+                if any(len(raw[key]) != 100 for key in ("end_to_end_ms", "session_ms")):
+                    raise RuntimeError("暖機後應各有 100 筆樣本")
+                timing_keys = ("end_to_end_ms", "session_ms", "preprocess_ms", "postprocess_ms")
+                result = {"warmup": 5, "statistics": {
+                    key: latency(raw[key]) for key in timing_keys if key in raw
+                }}
+                if require_window:
+                    result["inference_window"] = window
+                    result["gpu_before_inference_run"] = gpu_before
+    finally:
+        if load:
+            write_json(destination / "host-samples.json", load)
+    values = [entry["loadavg_1m"] for entry in load]
+    result["host_load"] = load_summary(values[0], values, os.getloadavg()[0])
+    result["host_samples"] = load
+    if "inference_window" in result:
+        result["inference_window"]["gpu_sample_period_seconds"] = GPU_SAMPLE_PERIOD_MS / 1000
+    write_json(destination / "result.json", result)
+
+
+def run_measurement(step, command_line, destination, *, resume, require_window=False):
+    if resume and not resume_destination(destination, require_window=require_window):
+        return
+    while True:
+        try:
+            if require_window:
+                execute(step, command_line, destination, require_window=True)
+            else:
+                execute(step, command_line, destination)
+            return
+        except HostMemoryPressure as error:
+            print(f"{step.name}：{error}，等待桌機恢復後重試", flush=True)
+            resume_destination(destination)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("data", "models", "contexts", "output"):
+        parser.add_argument(f"--{key}", required=True, type=lambda path: Path(path).resolve())
+    parser.add_argument("--run", action="store_true", help="獲得桌機 GPU 授權後才使用")
+    parser.add_argument("--prebuild", action="store_true", help="先建立外部 EPContext")
+    parser.add_argument("--resume", action="store_true", help="保留已完成組別並重跑其餘組別")
+    parser.add_argument("--n", type=int, choices=COUNTS)
+    parser.add_argument("--ep", choices=EPS)
+    args = parser.parse_args()
+    if args.prebuild and args.resume:
+        parser.error("--resume 僅支援量測")
+
+    if args.prebuild:
+        jobs = [
+            (None, args.output / f"seggpt-i31-desktop-prebuild-n{n}",
+             prebuild_command(n, args.models, args.contexts, args.output))
+            for n in COUNTS if args.n in (None, n)
+        ]
+    else:
+        jobs = [
+            (step, args.output / step.name,
+             command(step, args.data, args.models, args.contexts, args.output / step.name))
+            for step in plan() if args.n in (None, step.n) and args.ep in (None, step.ep)
+        ]
+
+    if not args.run:
+        for _, _, command_line in jobs:
+            print(shlex.join(command_line))
+        return
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    args.contexts.mkdir(parents=True, exist_ok=True)
+    with desktop_lock():
+        for step, destination, command_line in jobs:
+            if step is not None:
+                run_measurement(step, command_line, destination, resume=args.resume)
+                continue
+            destination.mkdir()
+            with (destination / "container.log").open("w") as log:
+                with monitor(destination.name, start_gib=18) as load, monitor_gpu(destination):
+                    subprocess.run(command_line, stdout=log, stderr=subprocess.STDOUT,
+                                   check=True, timeout=1800)
+            write_json(destination / "host-samples.json", load)
+
+
+if __name__ == "__main__":
+    main()
