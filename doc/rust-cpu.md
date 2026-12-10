@@ -1,6 +1,6 @@
 # Rust CPU 推論
 
-使用 `--ep cpu` 在沒有 GPU 裝置的環境執行推論，或重現與 PyTorch FP32 golden 的比對。CLI 與 HTTP 服務讀取一般 FP32 ONNX 模型，模型檔名仍依模式和 prompt 數使用 `instance_nN.onnx` 或 `semantic_nN.onnx`。CPU 推論使用主機記憶體，HTTP 回傳的 `gpu_mem_mb` 為 0。預建 TensorRT context 需要 GPU，與 `--ep cpu` 互斥。
+使用 `--ep cpu` 在沒有 GPU 裝置的環境執行推論，或重現與 PyTorch FP32 golden 的比對。CLI 與 HTTP 服務讀取一般 FP32 ONNX 模型。Instance 模型優先使用 `instance_nN.onnx`，缺檔時使用 `seggpt_nN.onnx`，Semantic 使用 `semantic_nN.onnx`。CPU 推論使用主機記憶體，HTTP 回傳的 `gpu_mem_mb` 為 0。預建 TensorRT context 需要 GPU，與 `--ep cpu` 互斥。
 
 `docker/` 的 HTTP 映像與 `rust/Dockerfile` 的 CLI 映像動態載入 ONNX Runtime GPU 1.31.1 的 `libonnxruntime.so`。CPU 路徑直接用 ORT 內建的 CPU EP，無需註冊 CUDA 或 TensorRT，也無需把 GPU 裝置或驅動程式掛進容器。部署延遲取決於 CPU、prompt 數及可用的記憶體。
 
@@ -8,7 +8,7 @@
 
 ## CLI 與 HTTP
 
-讓 `MODEL_DIR` 指向含有 `instance_n2.onnx` 的模型目錄，`TESTSET` 指向下列 hmbb PNG 所在目錄，`OUTPUT` 指向可寫的輸出目錄。
+讓 `MODEL_DIR` 指向含有 N=2 Instance ONNX 的目錄，`TESTSET` 指向下列 hmbb PNG 所在目錄，`OUTPUT` 指向可寫的輸出目錄。
 
 ```bash
 just build
@@ -33,6 +33,16 @@ docker stop seggpt-http-cpu
 ```
 
 HTTP 回傳的 mask 格式見 [Rust HTTP API](rust-http.md)。
+
+## Session 記憶體
+
+CPU EP 為每個載入的模型保留一份權重和 ORT CPU arena。桌機實測包含權重、arena 與其他配置的峰值 RSS，單載 N1 約 4.24 GB，單載 N2 約 7.02 GB，同時載入約 11.22 GB。
+
+可設定 `SEGGPT_MEMORY_EXPERIMENT=no-cpu-arena` 關閉 CPU arena。這個變數一次選擇一種記憶體策略。直接啟動容器時可加上 `-e SEGGPT_MEMORY_EXPERIMENT=no-cpu-arena`，或從 repo 根目錄執行以下命令。
+
+```bash
+SEGGPT_MEMORY_EXPERIMENT=no-cpu-arena MODEL_DIR="$MODEL_DIR" just run instance 2
+```
 
 ## CPU 驗收
 

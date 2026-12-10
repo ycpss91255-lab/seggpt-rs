@@ -348,3 +348,66 @@ async fn slow_upload_times_out_and_releases_admission() {
     let next = app.oneshot(multipart_request(&[])).await.unwrap();
     assert_eq!(next.status(), StatusCode::BAD_REQUEST);
 }
+#[test]
+fn http_ort_thread_options_are_optional() {
+    assert_eq!(
+        super::ort_thread_count("SEGGPT_ORT_INTRA_OP_THREADS", None),
+        Ok(None)
+    );
+    assert_eq!(
+        super::ort_thread_count("SEGGPT_ORT_INTER_OP_THREADS", None),
+        Ok(None)
+    );
+}
+
+#[test]
+fn http_parses_intra_and_inter_op_independently() {
+    assert_eq!(
+        super::ort_thread_count("SEGGPT_ORT_INTRA_OP_THREADS", Some("4")),
+        Ok(Some(4))
+    );
+    assert_eq!(
+        super::ort_thread_count("SEGGPT_ORT_INTER_OP_THREADS", Some("2")),
+        Ok(Some(2))
+    );
+}
+
+#[test]
+fn startup_vram_warning_sums_cuda_sessions() {
+    let configs = [(Mode::Instance, 1), (Mode::Instance, 2)];
+    let warning = startup_vram_warning(RuntimeEp::Cuda, &configs, || Ok(6832));
+    assert!(warning
+        .as_deref()
+        .is_some_and(|message| message.contains("6833 MiB")));
+    assert!(startup_vram_warning(RuntimeEp::Cuda, &configs, || Ok(6833)).is_none());
+}
+
+#[test]
+fn startup_vram_warning_reports_unknown_estimates_or_probe_failure() {
+    let unknown = startup_vram_warning(RuntimeEp::Cuda, &[(Mode::Semantic, 1)], || Ok(8192));
+    assert!(unknown
+        .as_deref()
+        .is_some_and(|message| message.contains("缺少")));
+    let trt = startup_vram_warning(RuntimeEp::TensorRtContext, &[(Mode::Instance, 1)], || {
+        Ok(8192)
+    });
+    assert!(trt
+        .as_deref()
+        .is_some_and(|message| message.contains("缺少")));
+    let failed = startup_vram_warning(RuntimeEp::Cuda, &[(Mode::Instance, 1)], || {
+        Err("逾時".into())
+    });
+    assert!(failed
+        .as_deref()
+        .is_some_and(|message| message.contains("逾時")));
+}
+
+#[test]
+fn cpu_startup_skips_vram_probe() {
+    assert!(
+        startup_vram_warning(RuntimeEp::Cpu, &[(Mode::Instance, 1)], || panic!(
+            "CPU 探測 GPU"
+        ))
+        .is_none()
+    );
+}

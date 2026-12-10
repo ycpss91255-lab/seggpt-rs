@@ -18,6 +18,7 @@ use serde_json::json;
 use std::{
     error::Error,
     io::Cursor,
+    process::Command,
     sync::{Arc, Mutex},
 };
 use tokio::{net::TcpListener, sync::Semaphore};
@@ -25,6 +26,8 @@ use tokio::{net::TcpListener, sync::Semaphore};
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
 const PIXEL_LIMIT: usize = 4 * 1024 * 1024;
 const CLASS_LIMIT: i64 = 32;
+const ORT_INTRA_THREADS: &str = "SEGGPT_ORT_INTRA_OP_THREADS";
+const ORT_INTER_THREADS: &str = "SEGGPT_ORT_INTER_OP_THREADS";
 type Backend = Box<dyn FnMut(Prompt) -> Result<Inference, HttpError> + Send>;
 
 #[derive(Clone)]
@@ -254,8 +257,28 @@ fn loaded_model<'a, T>(
         .ok_or_else(|| HttpError::bad("服務未載入此模式與 prompt 數對應的模型"))
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+fn ort_thread_count(name: &str, value: Option<&str>) -> Result<Option<usize>, String> {
+    value
+        .map(|value| {
+            value
+                .parse::<i32>()
+                .ok()
+                .filter(|&threads| threads > 0)
+                .map(|threads| threads as usize)
+                .ok_or_else(|| format!("{name} 必須是 1 到 {} 的整數", i32::MAX))
+        })
+        .transpose()
+}
+
+fn ort_threads_from_env(name: &str) -> Result<Option<usize>, String> {
+    match std::env::var(name) {
+        Ok(value) => ort_thread_count(name, Some(&value)),
+        Err(std::env::VarError::NotPresent) => ort_thread_count(name, None),
+        Err(error) => Err(format!("{name}：{error}")),
+    }
+}
+
+fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let mut args = std::env::args().skip(1).peekable();
     let mut backend = None;
     loop {
@@ -286,8 +309,83 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     if configs.is_empty() {
         configs.push((Mode::Instance, 1));
     }
+    backend.configure_process();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(serve(backend, directory, configs))
+}
+
+fn startup_vram_warning(
+    backend: RuntimeEp,
+    configs: &[(Mode, usize)],
+    probe: impl FnOnce() -> Result<u64, String>,
+) -> Option<String> {
+    if matches!(backend, RuntimeEp::Cpu) {
+        return None;
+    }
+    let (known_mib, unknown) =
+        configs
+            .iter()
+            .fold((0, 0), |(total, unknown), config| match (backend, config) {
+                (RuntimeEp::Cuda, (Mode::Instance, 1)) => (total + 2753, unknown),
+                (RuntimeEp::Cuda, (Mode::Instance, 2)) => (total + 4080, unknown),
+                _ => (total, unknown + 1),
+            });
+    let free_mib = match probe() {
+        Ok(free_mib) => free_mib,
+        Err(error) => return Some(format!("無法檢查 GPU 0 可用 VRAM：{error}")),
+    };
+    if unknown > 0 {
+        return Some(format!(
+            "GPU 0 可用 VRAM 為 {free_mib} MiB，已知 CUDA arena 合計 {known_mib} MiB，缺少 {unknown} 個 session 的估計"
+        ));
+    }
+    (free_mib < known_mib)
+        .then(|| format!("GPU 0 可用 VRAM 為 {free_mib} MiB，低於 CUDA arena 估計 {known_mib} MiB"))
+}
+
+fn free_vram_mib() -> Result<u64, String> {
+    let query = |program: &str| {
+        let output = Command::new("timeout")
+            .args([
+                "--kill-after=1s",
+                "2s",
+                program,
+                "--id=0",
+                "--query-gpu=memory.free",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!("{program}：{}", output.status));
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<u64>()
+            .map_err(|error| format!("{program}：無法解析 VRAM 數值（{error}）"))
+    };
+    query("nvidia-smi").or_else(|primary_error| {
+        query("/usr/lib/wsl/lib/nvidia-smi")
+            .map_err(|wsl_error| format!("{primary_error}，{wsl_error}"))
+    })
+}
+
+async fn serve(
+    backend: RuntimeEp,
+    directory: String,
+    configs: Vec<(Mode, usize)>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let intra_threads = ort_threads_from_env(ORT_INTRA_THREADS)?;
+    let inter_threads = ort_threads_from_env(ORT_INTER_THREADS)?;
+    if let Some(warning) = startup_vram_warning(backend, &configs, free_vram_mib) {
+        eprintln!("警告：{warning}");
+    }
     let prepare = move |kind, count| -> Result<SegGpt, Box<dyn Error + Send + Sync>> {
-        let mut model = backend.model(&directory);
+        let mut model = backend
+            .model(&directory)
+            .with_ort_threads(intra_threads, inter_threads);
         model.prepare(kind, count)?;
         Ok(model)
     };

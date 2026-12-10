@@ -36,7 +36,7 @@ docker run --rm --network none --device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro
 
 ## 本機快取與驗證範圍
 
-本次建置重用的 native 程式庫及量測暫存放在 `/home/cyc/seggpt_ws/.cache/`。Dockerfile 步驟產生的映像層快取由 rootless Docker 的 BuildKit 管理。使用 `--no-cache` 會重新執行建置步驟。
+本次建置重用的 native 程式庫及量測暫存放在工作區的 `.cache/`。Dockerfile 步驟產生的映像層快取由 rootless Docker 的 BuildKit 管理。使用 `--no-cache` 會重新執行建置步驟。
 
 Rust aarch64／Jetson 映像需實機驗證。建置時間、映像大小與推論效能待實測後再記錄。見 [#41](https://github.com/ycpss91255-lab/seggpt/issues/41)。
 

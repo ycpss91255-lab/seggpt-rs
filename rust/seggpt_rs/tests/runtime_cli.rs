@@ -1,6 +1,26 @@
 use std::process::Command;
 
 #[test]
+fn http_rejects_invalid_ort_thread_counts() {
+    for option in ["SEGGPT_ORT_INTRA_OP_THREADS", "SEGGPT_ORT_INTER_OP_THREADS"] {
+        for value in ["0", "-1", "bad", "2147483648"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_seggpt-http"))
+                .args(["--ep", "cpu", "missing-models"])
+                .env_remove("SEGGPT_ORT_INTRA_OP_THREADS")
+                .env_remove("SEGGPT_ORT_INTER_OP_THREADS")
+                .env(option, value)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && error.contains(option),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn runtime_cli_help_and_invalid_arguments() {
     let program = env!("CARGO_BIN_EXE_seggpt-infer");
     let help = Command::new(program).arg("--help").output().unwrap();

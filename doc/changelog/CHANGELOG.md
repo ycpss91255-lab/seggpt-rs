@@ -15,8 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 新增 TensorRT EPContext 預建映像與 `just trt-context` 指令。
+- HTTP 支援 ORT intra-op／inter-op 執行緒設定，GPU 模式啟動時會檢查可用 VRAM。
 - 新增獨立 CPU 映像和 repo 根目錄 recipes，從 checkpoint 匯出 N=1、N=2 ONNX 並產生 PyTorch FP32 golden。
 - CI 以容器驗證匯出與小型 ONNX 圖的 CPU ORT 數值一致性。
+
+### Fixed
+
+- CUDA 的 `just run` 支援 WSL2 GPU 掛載與引數覆寫，並轉傳 CPU arena 設定。
+- HTTP 與 CLI 啟動 TensorRT EPContext 時，將 TF32 設定與預建引擎對齊。
+- Rust loader 支援匯出器的 Instance 模型檔名，並保留正式檔名的優先順序。
 
 ### Changed
 
