@@ -569,6 +569,7 @@ dependencies = [
  "axum",
  "futures-util",
  "image",
+ "libc",
  "ort",
  "serde",
  "serde_json",

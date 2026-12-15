@@ -18,12 +18,16 @@ use serde_json::json;
 use std::{
     error::Error,
     io::Cursor,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 use tokio::{
     net::TcpListener,
     signal::unix::{signal, SignalKind},
     sync::Semaphore,
+    task::JoinHandle,
 };
 
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
@@ -258,8 +262,24 @@ fn loaded_model<'a, T>(
         .ok_or_else(|| HttpError::bad("服務未載入此模式與 prompt 數對應的模型"))
 }
 
+fn watch_signals(serving: Arc<AtomicBool>) -> std::io::Result<JoinHandle<()>> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(tokio::spawn(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        if !serving.load(Ordering::SeqCst) {
+            unsafe { libc::_exit(0) }
+        }
+    }))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let serving = Arc::new(AtomicBool::new(false));
+    let shutdown = watch_signals(serving.clone())?;
     let mut args = std::env::args().skip(1).peekable();
     let mut backend = None;
     loop {
@@ -326,16 +346,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         result
     }));
     let bind = std::env::var("SEGGPT_HTTP_BIND").unwrap_or_else(|_| "0.0.0.0:8888".into());
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(bind).await?;
     eprintln!("HTTP 服務監聽 {}", listener.local_addr()?);
+    serving.store(true, Ordering::SeqCst);
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
+            let _ = shutdown.await;
         })
         .await?;
     Ok(())
