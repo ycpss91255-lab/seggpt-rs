@@ -45,11 +45,15 @@ CMD ["bash"]
 # hadolint ignore=DL3006
 FROM ${TEST_TOOLS_IMAGE} AS test-tools-stage
 
+FROM python:3.11-slim-bookworm AS ort-cpu
+RUN --mount=from=rust_src,target=/rust bash /rust/install-native-runtime.sh cpu
+
 FROM devel AS devel-test
 ARG USER_NAME=user
 ARG CARGO_BUILD_JOBS=4
 # hadolint ignore=DL3066
 USER root
+COPY --from=ort-cpu /native/ort/ /native/ort/
 COPY --from=test-tools-stage /usr/local/bin/shellcheck /usr/local/bin/hadolint /usr/local/bin/
 COPY --from=test-tools-stage /opt/bats /opt/bats
 COPY --from=test-tools-stage /usr/lib/bats /usr/lib/bats
@@ -64,7 +68,7 @@ COPY test/bats/smoke/devel-test/ /smoke_test/
 ENV BATS_LIB_PATH=/usr/lib/bats
 RUN shellcheck -S warning /lint/*.sh /lint/lib/*.sh \
     && hadolint --config /lint/.hadolint.yaml /lint/Dockerfile \
-    && cargo test --manifest-path /opt/seggpt-src/Cargo.toml --locked
+    && ORT_DYLIB_PATH=/native/ort/libonnxruntime.so.1.31.1 cargo test --manifest-path /opt/seggpt-src/Cargo.toml --locked
 USER ${USER_NAME}
 RUN /opt/bats/bin/bats /smoke_test/
 

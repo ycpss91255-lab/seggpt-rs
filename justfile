@@ -27,6 +27,12 @@ test *flags:
     docker buildx build --target devel-test --output type=cacheonly {{http_build_context}} "$@" docker
     docker buildx build --target runtime-test --output type=cacheonly {{http_build_context}} "$@" docker
 
+generate-synthetic:
+    docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w \
+        --tmpfs /build:exec,mode=1777 -e TMPDIR=/build -e PYTHONPATH=/build/packages \
+        python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 \
+        sh -ec 'pip install --no-cache-dir --target /build/packages onnx==1.19.1 && python tools/onnx_export/generate_synthetic.py'
+
 onnx-export-image:
     nice -n 10 docker build -t {{onnx_export_image}} tools/onnx_export
 
