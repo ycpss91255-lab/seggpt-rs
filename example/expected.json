@@ -1,0 +1,14 @@
+{
+  "shape": [1, 448, 448],
+  "class_id": [0],
+  "foreground_pixels": 4096,
+  "bbox": [192, 80, 256, 144],
+  "outside_box_pixels": 0,
+  "tolerance": {
+    "shape": 0,
+    "class_id": 0,
+    "foreground_pixels": 0,
+    "bbox": 0,
+    "outside_box_pixels": 0
+  }
+}
