@@ -4,6 +4,7 @@ tools := "tools/deploy_quant"
 http_image := env_var_or_default("SEGGPT_HTTP_IMAGE", "seggpt-http:local")
 http_build_context := "--build-context rust_src=./rust"
 onnx_export_image := "seggpt-onnx-export:local"
+python_image := "python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34"
 
 [positional-arguments]
 build *flags:
@@ -28,20 +29,20 @@ test *flags:
     docker buildx build --target runtime-test --output type=cacheonly {{http_build_context}} "$@" docker
 
 e2e:
-    image="${SEGGPT_HTTP_IMAGE:-seggpt-http:e2e42}"; \
-        SEGGPT_HTTP_IMAGE="$image" just build; \
-        cid=$(docker run --rm -d --network none \
+    image="${SEGGPT_HTTP_IMAGE:-seggpt-http:e2e}"; \
+        SEGGPT_HTTP_IMAGE="$image" "{{just_executable()}}" build; \
+        cid=$(docker run -d --network none \
             --mount "type=bind,src=$PWD/rust/seggpt_rs/tests/fixtures/synthetic,dst=/models,readonly" \
             "$image" seggpt-http --ep cpu /models); \
-        trap 'docker stop "$cid" >/dev/null' EXIT; \
+        trap 'docker rm -f "$cid" >/dev/null' EXIT; \
         docker run --rm --network "container:$cid" -v "$PWD:/w:ro" -w /w \
-            python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 \
+            {{python_image}} \
             python test/e2e/check.py http://127.0.0.1:8888 example
 
 generate-synthetic:
     docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w \
         --tmpfs /build:exec,mode=1777 -e TMPDIR=/build -e PYTHONPATH=/build/packages \
-        python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 \
+        {{python_image}} \
         sh -ec 'pip install --no-cache-dir --target /build/packages onnx==1.19.1 && python tools/onnx_export/generate_synthetic.py'
 
 onnx-export-image:
