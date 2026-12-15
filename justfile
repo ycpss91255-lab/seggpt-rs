@@ -27,6 +27,17 @@ test *flags:
     docker buildx build --target devel-test --output type=cacheonly {{http_build_context}} "$@" docker
     docker buildx build --target runtime-test --output type=cacheonly {{http_build_context}} "$@" docker
 
+e2e:
+    image="${SEGGPT_HTTP_IMAGE:-seggpt-http:e2e42}"; \
+        SEGGPT_HTTP_IMAGE="$image" just build; \
+        cid=$(docker run --rm -d --network none \
+            --mount "type=bind,src=$PWD/rust/seggpt_rs/tests/fixtures/synthetic,dst=/models,readonly" \
+            "$image" seggpt-http --ep cpu /models); \
+        trap 'docker stop "$cid" >/dev/null' EXIT; \
+        docker run --rm --network "container:$cid" -v "$PWD:/w:ro" -w /w \
+            python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 \
+            python test/e2e/check.py http://127.0.0.1:8888 example
+
 generate-synthetic:
     docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w \
         --tmpfs /build:exec,mode=1777 -e TMPDIR=/build -e PYTHONPATH=/build/packages \
