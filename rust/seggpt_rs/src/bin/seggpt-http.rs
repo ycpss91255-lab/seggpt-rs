@@ -20,7 +20,11 @@ use std::{
     io::Cursor,
     sync::{Arc, Mutex},
 };
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    net::TcpListener,
+    signal::unix::{signal, SignalKind},
+    sync::Semaphore,
+};
 
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
 const PIXEL_LIMIT: usize = 4 * 1024 * 1024;
@@ -322,9 +326,18 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         result
     }));
     let bind = std::env::var("SEGGPT_HTTP_BIND").unwrap_or_else(|_| "0.0.0.0:8888".into());
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
     let listener = TcpListener::bind(bind).await?;
     eprintln!("HTTP 服務監聽 {}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+        })
+        .await?;
     Ok(())
 }
 
