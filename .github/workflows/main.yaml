@@ -64,7 +64,14 @@ jobs:
           restore-keys: |
             rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/seggpt_rs/rust-toolchain.toml', 'rust/seggpt_rs/Cargo.lock') }}-
       - run: bash rust/tests/ci-jetson.sh
+      - name: 安裝 ONNX Runtime CPU
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3-pip
+          bash rust/install-native-runtime.sh cpu
       - run: bash rust/ci-check.sh
+        env:
+          ORT_DYLIB_PATH: /native/ort/libonnxruntime.so.1.31.1
 
   rust-contracts:
     name: Rust runtime contracts
