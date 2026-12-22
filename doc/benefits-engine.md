@@ -33,6 +33,21 @@ GPU 遙測只彙整推論時間窗內的原始樣本。暖機結束後的第一�
 
 單一 Rust CUDA FP32 N=1 冒煙驗證覆蓋 100 次正式推論，時間窗 11.746 s，包含 222 筆 GPU 樣本。區間積分為 33.839 J／推論。這筆用於驗證取樣與積分口徑，正式配對矩陣使用另行執行的重測。
 
+## Jetson AGX Orin 引擎對照（#35，2026-12-08）
+
+正式矩陣 132 個結果中完成 116 個。下表比較同一語言下 FP32 的 ORT session p50，差值方向為 TensorRT − CUDA。N=1 的收益在 N=2 縮小，N=4 則反轉。兩端在 N=1／2／4 的 ORT profile 都只見一個 TensorRT engine 節點，沒有 CUDA 或 CPU EP 節點。N=4 的建置等級也不同，無法單獨歸因於 N。
+
+| N | engine 等級 | Python CUDA／TensorRT（ms） | Rust CUDA／TensorRT（ms） | 差值（ms，#35 約數） |
+| --- | --- | ---: | ---: | ---: |
+| 1 | 3 | 775.396／587.624 | 775.180／587.389 | −188 |
+| 2 | 3 | 1525.557／1518.437 | 1525.227／1518.301 | −7 |
+| 4 | 0 | 2924.272／4223.335 | 2923.043／4216.057 | +1,293 至 +1,299 |
+| 8 | 未建成 | 5906.152／— | 5907.446／— | 缺測 |
+
+CUDA N=8 兩端在 15 GiB arena 下均於 ReduceMean 失敗，共同調至 24 GiB 後完成。TensorRT N=8 嘗試 ORT 的等級／工作空間組合 0／2 GiB、0／8 GiB、3／8 GiB、3／16 GiB，以及 trtexec 3／16 GiB，均未產出 engine。缺少預建 engine 的 16 個結果不參與比較。
+
+[實測表與統計方法](https://github.com/ycpss91255-lab/seggpt-rs/issues/35#issuecomment-7521067379) · [原始資料與建置診斷](https://github.com/ycpss91255-lab/seggpt-rs/releases/tag/data/i35-jetson-attribution-20261208)
+
 ## 原始數據
 
 逐跑次樣本見 [量測資料 release](https://github.com/ycpss91255-lab/seggpt-rs/releases/tag/data/i31-attribution-20261208)。
