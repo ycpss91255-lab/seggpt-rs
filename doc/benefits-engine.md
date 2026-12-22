@@ -126,7 +126,7 @@ ORT 較 eager 的端到端 p50 在 N=1／2 分別縮短 41.6%／46.3%。兩者�
 
 ### 預建 engine、glibc 回收與外部權重
 
-每組使用新程序並交替配對順序。TensorRT 固定 FP32 與 trim；allocator 和外部權重組固定 ORT CUDA FP32。外部權重組使用 glibc baseline。空間大小以 ONNX 和伴隨檔合計。
+每格每端暖機量測各用 1 個程序，冷啟動各跑 3 輪，每輪使用新程序並交替配對順序。TensorRT 固定 FP32 與 trim；allocator 和外部權重組固定 ORT CUDA FP32。外部權重組使用 glibc baseline。空間大小以 ONNX 和伴隨檔合計。
 
 | 對照 A → B | N | A 端到端 | B 端到端 | 冷啟動 | 閒置 RSS | 峰值 RSS | 推論區間功耗 | J／推論 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -139,7 +139,7 @@ ORT 較 eager 的端到端 p50 在 N=1／2 分別縮短 41.6%／46.3%。兩者�
 | TensorRT engine cache → EPContext | 1 | 107.33／112.35／119.64 | 109.85／113.31／117.66 | 17.80 → 3.70 | 2448.17 → 772.95 | 2481.42 → 796.78 | 缺推論區間時間戳 | 缺推論區間時間戳 |
 | TensorRT engine cache → EPContext | 2 | 213.75／216.78／219.77 | 218.82／224.30／232.92 | 17.62 → 4.20 | 2464.59 → 786.61 | 2513.59 → 825.72 | 缺推論區間時間戳 | 缺推論區間時間戳 |
 
-trim 使 N=1／2 的閒置 RSS 分別減少 1,110.50／1,122.96 MiB，冷啟動增加約 0.6 s。外部權重 default 與 direct 都讓冷啟動縮短約 2 s，閒置 RSS 減少約 1.1 GiB。本批 EPContext 組的冷啟動從約 18 s 降至約 4 s，閒置與峰值 RSS 也較低，尚缺 cache 命中證據；這兩個 N 的暖機後端到端 p50 增加 2.52／5.07 ms。
+trim 使 N=1／2 的閒置 RSS 分別減少 1,110.50／1,122.96 MiB，冷啟動增加約 0.6 s。外部權重 default 與 direct 都讓冷啟動縮短約 2 s，閒置 RSS 減少約 1.1 GiB。trim 與外部權重分開對照 glibc baseline，未量測兩者併用的增量，節省量不可相加。本批 EPContext 組的冷啟動從約 18 s 降至約 4 s，閒置與峰值 RSS 也較低，尚缺 cache 命中證據；這兩個 N 的暖機後端到端 p50 增加 2.52／5.07 ms。
 
 外部權重合計 N=1 為 1,483,622,804 bytes、N=2 為 1,483,659,390 bytes。各自比內嵌模型多 98,433／98,433 bytes。Python ORT 可直接載入伴隨檔，或以 session 選項啟用 direct initializer。
 
