@@ -21,8 +21,20 @@ def process_start(pid):
     return time.monotonic() - (time.clock_gettime(time.CLOCK_BOOTTIME) - boot_seconds)
 
 
+def inference_window(offset, start, end, count):
+    return {
+        "start_monotonic_seconds": start,
+        "end_monotonic_seconds": end,
+        "start_unix_seconds": offset + start,
+        "end_unix_seconds": offset + end,
+        "inferences": count,
+        "gpu_timestamp_offset_minutes": 0,
+    }
+
+
 def measure(command, timeout=900, *, resolve_pid=None, sample_gpu=None, stderr=None, snapshot_rss=None):
     start = time.monotonic()
+    clock_offset = time.time() - start
     deadline = start + timeout
     peak = 0
     breakdown = {}
@@ -105,6 +117,7 @@ def measure(command, timeout=900, *, resolve_pid=None, sample_gpu=None, stderr=N
         "idle_gpu_mib": gpu_idle,
         "inference_peak_gpu_mib": gpu_peak,
         "inference_peak_rss_bytes": peak,
+        "inference_window": inference_window(clock_offset, infer_start, finished, 1),
         **breakdown,
     }
 

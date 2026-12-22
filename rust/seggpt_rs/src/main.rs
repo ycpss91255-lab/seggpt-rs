@@ -6,7 +6,7 @@ use seggpt_rs::{
 use serde_json::{json, Value};
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -17,6 +17,44 @@ mod jetson_worker;
 
 const SIDE: usize = 448;
 const PROMPT_COUNTS: [usize; 4] = [1, 2, 4, 8];
+
+struct Benchmark {
+    warmup: usize,
+    samples: usize,
+    measure: bool,
+}
+
+impl Default for Benchmark {
+    fn default() -> Self {
+        Self {
+            warmup: 3,
+            samples: 10,
+            measure: false,
+        }
+    }
+}
+
+impl Benchmark {
+    fn warm_markers(&self, iteration: usize) -> (bool, bool) {
+        if self.measure {
+            return (false, false);
+        }
+        (
+            iteration == self.warmup,
+            iteration + 1 == self.warmup + self.samples,
+        )
+    }
+
+    fn counts(&self) -> Result<(usize, usize)> {
+        if self.measure {
+            return Ok((0, 1));
+        }
+        if self.samples == 0 || self.warmup.checked_add(self.samples).is_none() {
+            return Err("量測次數必須大於零，且總次數不得溢位".into());
+        }
+        Ok((self.warmup, self.samples))
+    }
+}
 
 struct Case {
     id: String,
@@ -124,6 +162,7 @@ enum Provider {
     CudaTf32,
     TensorRt,
     TensorRtOnly,
+    TensorRtContext,
     TensorRtFp16,
     TensorRtLayerNorm,
     TensorRtMixed,
@@ -142,6 +181,7 @@ fn parse_ep(name: &str) -> Result<Provider> {
         "cuda-tf32" => Ok(Provider::CudaTf32),
         "tensorrt" => Ok(Provider::TensorRt),
         "tensorrt-only" => Ok(Provider::TensorRtOnly),
+        "tensorrt-context" => Ok(Provider::TensorRtContext),
         "tensorrt-fp16" => Ok(Provider::TensorRtFp16),
         "tensorrt-fp16-layernorm" => Ok(Provider::TensorRtLayerNorm),
         "tensorrt-mixed" => Ok(Provider::TensorRtMixed),
@@ -192,12 +232,27 @@ fn tensorrt_provider(
 }
 
 fn resolve_model_path(kind: Provider, directory: Option<&Path>, n: usize) -> Result<PathBuf> {
-    if kind == Provider::TensorRtMixed && directory.is_none() {
-        return Err("tensorrt-mixed 需要 --model-dir".into());
+    if directory.is_none() {
+        match kind {
+            Provider::TensorRtMixed => return Err("tensorrt-mixed 需要 --model-dir".into()),
+            Provider::TensorRtContext => return Err("tensorrt-context 需要 --model-dir".into()),
+            _ => {}
+        }
     }
     Ok(directory
         .unwrap_or_else(|| Path::new("/ws/output/onnx"))
         .join(format!("seggpt_n{n}.onnx")))
+}
+
+fn parse_cpu_intra_threads(raw: &std::ffi::OsStr) -> Result<usize> {
+    let threads = raw
+        .to_str()
+        .ok_or("invalid CPU intra thread setting")?
+        .parse::<usize>()?;
+    if threads == 0 {
+        return Err("CPU intra thread count must be positive".into());
+    }
+    Ok(threads)
 }
 
 fn create_session(
@@ -211,6 +266,11 @@ fn create_session(
     let kind = parse_ep(provider)?;
     let providers = if kind == Provider::Cpu {
         Vec::new()
+    } else if kind == Provider::TensorRtContext {
+        vec![
+            ep::TensorRT::default().build().error_on_failure(),
+            cuda_provider(false, n).build().error_on_failure(),
+        ]
     } else if !matches!(kind, Provider::Cuda | Provider::CudaTf32) {
         let jetson_profile = std::env::var("SEGGPT_JETSON_TRT_PROFILE").ok();
         let (cache, options) =
@@ -235,6 +295,16 @@ fn create_session(
     };
     let path = resolve_model_path(kind, model_dir, n)?;
     let mut builder = Session::builder(environment)?;
+    if kind == Provider::Cpu {
+        if let Some(raw) = std::env::var_os("SEGGPT_CPU_INTRA_THREADS") {
+            let threads = parse_cpu_intra_threads(&raw)?;
+            builder = builder
+                .with_intra_threads(threads)
+                .map_err(|error| error.to_string())?
+                .with_inter_threads(1)
+                .map_err(|error| error.to_string())?;
+        }
+    }
     if kind != Provider::Cpu {
         builder = builder
             .with_config_entry("session.disable_cpu_ep_fallback", "1")
@@ -260,32 +330,92 @@ fn create_session(
     Ok(session)
 }
 
-fn run_case(session: &mut Session, case: &Case, out: &Path, dump: bool) -> Result<()> {
-    const WARMUP: usize = 3;
-    const SAMPLES: usize = 10;
+fn checkpoint(marker: &str, next: &str) -> Result<()> {
+    println!("{marker}");
+    io::stdout().flush()?;
+    let mut command = String::new();
+    io::stdin().read_line(&mut command)?;
+    if command.trim() != next {
+        return Err(format!("RSS 取樣器未送出 {next}").into());
+    }
+    Ok(())
+}
+
+struct PhaseSamples {
+    preprocess: Vec<f64>,
+    session: Vec<f64>,
+    postprocess: Vec<f64>,
+    end_to_end: Vec<f64>,
+}
+
+impl PhaseSamples {
+    fn new(samples: usize) -> Self {
+        Self {
+            preprocess: Vec::with_capacity(samples),
+            session: Vec::with_capacity(samples),
+            postprocess: Vec::with_capacity(samples),
+            end_to_end: Vec::with_capacity(samples),
+        }
+    }
+
+    fn record(&mut self, iteration: usize, warmup: usize, times: [Instant; 4]) {
+        if iteration < warmup {
+            return;
+        }
+        let [start, run, returned, end] = times;
+        self.preprocess.push((run - start).as_secs_f64() * 1000.0);
+        self.session.push((returned - run).as_secs_f64() * 1000.0);
+        self.postprocess
+            .push((end - returned).as_secs_f64() * 1000.0);
+        self.end_to_end.push((end - start).as_secs_f64() * 1000.0);
+    }
+}
+
+fn run_case(
+    session: &mut Session,
+    case: &Case,
+    out: &Path,
+    dump: bool,
+    benchmark: &Benchmark,
+) -> Result<()> {
+    let (warmup, samples) = benchmark.counts()?;
     let shape = [case.refs.len(), 3, 2 * SIDE, SIDE];
-    let mut session_ms = Vec::with_capacity(SAMPLES);
-    let mut end_to_end_ms = Vec::with_capacity(SAMPLES);
+    let mut timing = PhaseSamples::new(samples);
     let (width, height) = case.target.dimensions();
+    let timed = std::env::var_os("SEGGPT_I31_TIMED").is_some();
     println!("執行 {}", case.id);
-    for iteration in 0..WARMUP + SAMPLES {
+    if benchmark.measure {
+        checkpoint("IDLE", "RUN")?;
+        println!("INFER");
+        io::stdout().flush()?;
+    }
+    for iteration in 0..warmup + samples {
+        let (begin, end) = benchmark.warm_markers(iteration);
+        if timed && begin {
+            println!("I31_INFERENCE_BEGIN");
+            io::stdout().flush()?;
+        }
         let start = Instant::now();
         let prepared = Prepared::new(case);
         let images = TensorRef::from_array_view((shape, prepared.images.as_slice()))?;
         let masks = TensorRef::from_array_view((shape, prepared.labels.as_slice()))?;
         let run = Instant::now();
         let outputs = session.run(ort::inputs!["images" => images, "masks" => masks])?;
-        let elapsed = run.elapsed().as_secs_f64() * 1000.0;
+        let returned = Instant::now();
         let (pred_shape, pred) = outputs["pred"].try_extract_tensor::<f32>()?;
         if pred_shape[..] != [1, 3, SIDE as i64, SIDE as i64] {
             return Err(format!("pred 尺寸異常：{pred_shape:?}").into());
         }
         let mask = postprocess(pred, SIDE, SIDE, width as usize, height as usize);
-        if iteration >= WARMUP {
-            session_ms.push(elapsed);
-            end_to_end_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        timing.record(iteration, warmup, [start, run, returned, Instant::now()]);
+        if timed && end {
+            println!("I31_INFERENCE_END");
+            io::stdout().flush()?;
         }
-        if iteration + 1 == WARMUP + SAMPLES {
+        if benchmark.measure {
+            checkpoint("DONE", "EXIT")?;
+        }
+        if iteration + 1 == warmup + samples {
             fs::create_dir_all(out)?;
             image::save_buffer(
                 out.join("mask.png"),
@@ -300,7 +430,12 @@ fn run_case(session: &mut Session, case: &Case, out: &Path, dump: bool) -> Resul
             }
             serde_json::to_writer_pretty(
                 File::create(out.join("latency.json"))?,
-                &json!({"session_ms": session_ms, "end_to_end_ms": end_to_end_ms}),
+                &json!({
+                    "preprocess_ms": timing.preprocess,
+                    "session_ms": timing.session,
+                    "postprocess_ms": timing.postprocess,
+                    "end_to_end_ms": timing.end_to_end,
+                }),
             )?;
         }
     }
@@ -322,9 +457,13 @@ fn main() -> Result<()> {
     let mut sweep = false;
     let mut model_dir = None;
     let mut engine_cache = None;
+    let mut benchmark = Benchmark::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dump-preproc" => dump = true,
+            "--measure" => benchmark.measure = true,
+            "--warmup" => benchmark.warmup = args.next().ok_or("--warmup 需要次數")?.parse()?,
+            "--samples" => benchmark.samples = args.next().ok_or("--samples 需要次數")?.parse()?,
             "--output" => out = Some(PathBuf::from(args.next().ok_or("--output 需要路徑")?)),
             "--ep" => provider = Some(args.next().ok_or("--ep 需要執行提供者")?),
             "--model-dir" => {
@@ -392,7 +531,12 @@ fn main() -> Result<()> {
         }
     }
 
+    if benchmark.measure && (provider.is_none() || cases.len() != 1) {
+        return Err("--measure 需要一個推論案例".into());
+    }
+
     if let Some(provider) = provider {
+        benchmark.counts()?;
         let environment = ort::init().build()?;
         let profile = std::env::var_os("SEGGPT_ORT_PROFILE_PREFIX").map(PathBuf::from);
         for n in PROMPT_COUNTS {
@@ -413,7 +557,7 @@ fn main() -> Result<()> {
             )?;
             for value in group {
                 let case = Case::load(data, value)?;
-                run_case(&mut session, &case, &out.join(&case.id), dump)?;
+                run_case(&mut session, &case, &out.join(&case.id), dump, &benchmark)?;
             }
             if profile.is_some() {
                 println!("ORT profile {}", session.end_profiling()?);
@@ -431,6 +575,16 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{cuda_provider, tensorrt_provider};
+
+    #[test]
+    fn cpu_thread_override_requires_positive_integer() {
+        use std::ffi::OsStr;
+
+        assert_eq!(super::parse_cpu_intra_threads(OsStr::new("4")).unwrap(), 4);
+        for raw in ["0", "-1", "none", ""] {
+            assert!(super::parse_cpu_intra_threads(OsStr::new(raw)).is_err());
+        }
+    }
 
     #[test]
     fn tensorrt_fp16_sets_provider_option_and_uses_separate_engine_cache() {
@@ -566,6 +720,87 @@ mod model_path_tests {
         assert_eq!(
             resolve_model_path(Provider::TensorRt, None, 1).unwrap(),
             Path::new("/ws/output/onnx/seggpt_n1.onnx")
+        );
+    }
+}
+
+#[cfg(test)]
+mod attribution_tests {
+    use super::{parse_ep, resolve_model_path, Benchmark, Path};
+
+    #[test]
+    fn phase_samples_record_aligned_boundaries_after_warmup() {
+        use super::PhaseSamples;
+        use std::time::{Duration, Instant};
+
+        let mut samples = PhaseSamples::new(1);
+        let start = Instant::now();
+        let run = start + Duration::from_millis(2);
+        let returned = run + Duration::from_millis(3);
+        let end = returned + Duration::from_millis(5);
+        samples.record(0, 1, [start, run, returned, end]);
+        assert!(samples.end_to_end.is_empty());
+        samples.record(1, 1, [start, run, returned, end]);
+        assert_eq!(samples.preprocess, [2.0]);
+        assert_eq!(samples.session, [3.0]);
+        assert_eq!(samples.postprocess, [5.0]);
+        assert_eq!(samples.end_to_end, [10.0]);
+    }
+
+    #[test]
+    fn warm_markers_wrap_only_recorded_iterations() {
+        let benchmark = Benchmark {
+            warmup: 2,
+            samples: 3,
+            measure: false,
+        };
+        let markers: Vec<_> = (0..5)
+            .map(|iteration| benchmark.warm_markers(iteration))
+            .collect();
+        assert_eq!(
+            markers,
+            vec![
+                (false, false),
+                (false, false),
+                (true, false),
+                (false, false),
+                (false, true),
+            ]
+        );
+        let cold = Benchmark {
+            measure: true,
+            ..benchmark
+        };
+        assert_eq!(cold.warm_markers(0), (false, false));
+    }
+
+    #[test]
+    fn desktop_counts_preserve_defaults_and_reject_empty_runs() {
+        let mut benchmark = Benchmark::default();
+        assert_eq!(benchmark.counts().unwrap(), (3, 10));
+        benchmark.warmup = 5;
+        benchmark.samples = 100;
+        assert_eq!(benchmark.counts().unwrap(), (5, 100));
+        benchmark.samples = 0;
+        assert!(benchmark.counts().is_err());
+        benchmark.measure = true;
+        assert_eq!(benchmark.counts().unwrap(), (0, 1));
+    }
+
+    #[test]
+    fn desktop_context_requires_an_explicit_context_model_directory() {
+        let unchanged = parse_ep("tensorrt-mixed").unwrap();
+        assert_eq!(
+            resolve_model_path(unchanged, None, 2)
+                .unwrap_err()
+                .to_string(),
+            "tensorrt-mixed 需要 --model-dir"
+        );
+        let provider = parse_ep("tensorrt-context").expect("應支援已預建的 EPContext");
+        assert!(resolve_model_path(provider, None, 4).is_err());
+        assert_eq!(
+            resolve_model_path(provider, Some(Path::new("/contexts")), 4).unwrap(),
+            Path::new("/contexts/seggpt_n4.onnx")
         );
     }
 }
