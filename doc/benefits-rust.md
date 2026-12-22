@@ -1,5 +1,9 @@
 # Rust 應用與部署的貢獻
 
+在這兩套實作中，Rust 的端到端 p50 在桌機低 1.8–9.4%，在 Jetson 低約 1.29–2.06%。桌機 CUDA FP32 與 Jetson 七格的分段資料顯示，主要差距在前處理。Rust 閒置 RSS 在桌機少 21.4–38.4 MiB，在 Jetson 少約 0.08 GiB。Jetson 的 Rust 就緒時間中位數也少約 250–310 ms。
+
+兩平台的 ORT session p50 均未見明顯差異。桌機暖機能耗及 CUDA FP32／TF32 冷啟動總時間也無明顯差異。桌機第一輪主表只描述單程序觀測，Jetson 的程序配對區間另列於下文。
+
 對照組為 Python＋ORT 與 Rust＋ORT。兩端使用同一 ONNX 或預建 EPContext、同一 ORT provider 與精度，並在 session 載入後執行 glibc `malloc_trim(0)`。映像與原生函式庫的查核依據為基底映像、映像 ID 和逐檔雜湊。前後處理的輸入與輸出等價性由桌機 CPU 的 36 案驗收確認。
 
 以同一引擎、精度與 allocator 配對比較。桌機 #31 第一輪（2026-12-08 資料發布批次）的正式暖機主表每個設定來自一個程序，分段計時另用三輪配對。
