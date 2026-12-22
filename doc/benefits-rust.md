@@ -228,12 +228,17 @@ CPU／GPU／EMC 鎖頻回執為 2201.600／1300.500／3199.000 MHz。全批即�
 
 ## 部署與應用層保證
 
-2026-12-08 階段一的盤點使用同批建置的 Python＋ORT 量測 CLI 映像與正式 Rust HTTP 映像。大小、套件與 CVE 差值描述這兩個具體映像。兩端共用 Ubuntu 24.04 基底與同一 native stage，35 個原生檔案的逐檔 SHA-256 完全相同。
-
 | 項目 | Python＋ORT | Rust＋ORT | 配對證據或結論 |
 | --- | --- | --- | --- |
 | 應用程式交付 | Python 直譯器、應用模組及 pip 依賴 | 單一應用執行檔 | 兩端均需模型、ORT 與 GPU provider 的原生函式庫 |
 | 應用層記憶體安全 | Python 提供受管理物件；NumPy、OpenCV 與 ORT 經由原生擴充執行 | 安全 Rust 以型別系統約束擁有權、借用與生命週期；FFI 和 `unsafe` 仍需審查 | 依兩端的語言保證、應用程式碼及原生呼叫邊界查核 |
+
+### 具體映像附註
+
+2026-12-08 階段一的盤點使用同批建置的 Python＋ORT 量測 CLI 映像與正式 Rust HTTP 映像。兩端功能不對等，Python 只提供量測 CLI，Rust 提供 HTTP 服務。映像大小與 CVE 差額不是語言效益。這些數字只描述兩個具體映像的差額，無法用於判定語言差異。兩端共用 Ubuntu 24.04 基底與同一 native stage，35 個原生檔案的逐檔 SHA-256 完全相同。
+
+| 項目 | Python＋ORT | Rust＋ORT | 配對證據或結論 |
+| --- | --- | --- | --- |
 | 映像大小與檔案系統層 | 9,027,127,205 bytes，8 層 | 8,627,964,009 bytes，9 層 | Rust 少 399,163,196 bytes（380.67 MiB，4.42%） |
 | 主要圖層 | Ubuntu 基底 87.7 MB、原生層 4.98 GB、Python 系統套件安裝層 44.2 MB、Python wheel 層 261 MB | Ubuntu 基底 87.7 MB、原生層 4.98 GB、系統依賴及映像初始化層 967 kB、HTTP 執行檔層 3.13 MB | 映像總量使用 Docker image inspect 的 Size，圖層容量沿用 Docker history 顯示值 |
 | 應用依賴 | 6 個 pip 發行套件 | 74 個正常依賴 crate，包含傳遞依賴並按名稱與版本去重，排除專案自身 | pip 發行套件在執行期安裝；crate 為建置依賴計數 |
