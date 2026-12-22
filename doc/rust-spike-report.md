@@ -51,6 +51,8 @@ PyTorch CUDA autocast 僅包住模型 forward，輸出恢復 FP32 後沿用既�
 
 ## 部署比較（seggpt-rs #12，原 seggpt #44）
 
+下表的映像、依賴與 CVE 為 2026-12-03（臺北時間）的部署盤點，Trivy 資料庫更新於 2026-12-02 19:16 UTC。此批 crate 數含本體，#31 在 2026-12-08 的盤點排除本體，兩批映像與掃描快照也不同。
+
 冷啟動是新程序啟動至首次推論及後處理完成，扣除閒置採樣的握手等待。RSS 在模型初始化後、送入請求前取樣。採同一個 DAVIS N=1 FP32 案例，各模式取 3 輪中位數。上游 Conda 為參考，精簡 Python 於另一時段採相同規則量測。三者掛載模型與資料。來源為 [部署量測](deploy-quant.md)、`output/i44/summary.md` 與 `output/i44/runtime{,-python-slim}.json`。
 
 | 指標 | 上游 Conda | 精簡 Python | Rust |
@@ -71,7 +73,7 @@ PyTorch CUDA autocast 僅包住模型 forward，輸出恢復 FP32 後沿用既�
 
 API、映像與 CI、記憶體重測分別對應原 seggpt #39、#40、#54。
 
-此批歷史部署對照同時更換語言、引擎及載入策略，冷啟動和 RSS 的差值描述整套部署配置。沿用 seggpt-rs #12 的桌機量測口徑，在 RTX 5070 Ti／WSL2 以同一個 N=1 案例交替量測，取三輪中位數。冷啟動從程序啟動計至首次推論完成，扣除量測握手等待。RSS 峰值為取樣期間觀測值。映像大小為 Docker 本機占用，模型和 engine 由工作區掛載。[正式 runtime 重測](rust-memory.md#正式-runtime-的-44-口徑重測)、`output/i54/official-runtime/{images,medians}.json`
+下表為 2026-12-03 至 04 日（臺北時間）的正式 runtime 重測。此批歷史部署對照同時更換語言、引擎及載入策略，冷啟動和 RSS 的差值描述整套部署配置。沿用 seggpt-rs #12 的桌機量測口徑，在 RTX 5070 Ti／WSL2 以同一個 N=1 案例交替量測，取三輪中位數。冷啟動從程序啟動計至首次推論完成，扣除量測握手等待。RSS 峰值為取樣期間觀測值。映像大小為 Docker 本機占用，模型和 engine 由工作區掛載。[正式 runtime 重測](rust-memory.md#正式-runtime-的-44-口徑重測)、`output/i54/official-runtime/{images,medians}.json`
 
 | 部署配置 | 映像（GB） | 冷啟動（s） | 閒置 RSS（MiB） | 觀測峰值 RSS（MiB） | 首次推論（s） |
 | --- | ---: | ---: | ---: | ---: | ---: |
