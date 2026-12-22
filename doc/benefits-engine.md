@@ -37,7 +37,7 @@ GPU 遙測只彙整推論時間窗內的原始樣本。暖機結束後的第一�
 
 ## Jetson AGX Orin 引擎對照（#35，2026-12-08）
 
-正式矩陣 132 個結果中完成 116 個。下表比較同一語言下 FP32 的 ORT session p50，差值方向為 TensorRT − CUDA。N=1 的收益在 N=2 縮小，N=4 則反轉。兩端在 N=1／2／4 的 ORT profile 都只見一個 TensorRT engine 節點，沒有 CUDA 或 CPU EP 節點。N=4 的建置等級也不同，無法單獨歸因於 N。
+正式矩陣 132 個結果中完成 116 個。下表比較同一語言下 FP32 的 ORT session p50，差值方向為 TensorRT − CUDA。這些跨引擎差值僅供描述，未做程序配對，也沒有 CI。N=1 的收益在 N=2 縮小，N=4 則反轉。兩端在 N=1／2／4 的 ORT profile 都只見一個 TensorRT engine 節點，沒有 CUDA 或 CPU EP 節點。N=4 的建置等級也不同，無法單獨歸因於 N。
 
 | N | engine 等級 | Python CUDA／TensorRT（ms） | Rust CUDA／TensorRT（ms） | 差值（ms，#35 約數） |
 | --- | --- | ---: | ---: | ---: |
