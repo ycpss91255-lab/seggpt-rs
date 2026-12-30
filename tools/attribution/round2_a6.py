@@ -1,5 +1,6 @@
 """Record the effective ORT session logs, profiles, library hashes and cache evidence."""
 import argparse
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import re
@@ -29,13 +30,55 @@ def plan():
             for language in ("python", "rust")]
 
 
+def settings(lines):
+    text = "\n".join(lines)
+    values = {}
+    for key, pattern in {
+        "cpu_arena": r"enable_cpu_mem_arena",
+        "graph_optimization": r"graph_optimization_level",
+        "intra": r"intra_op_param[^}]*?thread_pool_size",
+        "inter": r"inter_op_param[^}]*?thread_pool_size",
+    }.items():
+        match = re.search(pattern + r"\s*:\s*(\d+)", text)
+        values[key] = int(match[1]) if match else None
+    return values
+
+
+def cache_status(phase, loads, builds, read):
+    if phase == "cache-seed":
+        return "seed"
+    if builds:
+        return "rebuilt"
+    if loads:
+        return "loaded"
+    if read:
+        return "context-read" if phase == "context" else "cache-read"
+    return "unverified"
+
+
+@contextmanager
+def engine_reads(paths):
+    # 不改原檔時間。relatime 或 noatime 未更新時，不藉檔案存在推論命中。
+    before = {path: path.stat() for path in paths}
+    observed = {}
+    yield observed
+    for path, start in before.items():
+        if not path.is_file():
+            continue
+        end = path.stat()
+        if (start.st_ino == end.st_ino and start.st_mtime_ns == end.st_mtime_ns
+                and end.st_atime_ns > start.st_atime_ns):
+            observed[path.name] = [start.st_atime_ns, end.st_atime_ns]
+
+
 def evidence(log):
     lines = log.splitlines()
     return {
         "options": [line for line in lines if "Session Options {" in line or "ORT provider options:" in line],
-        "cache_load": [line for line in lines if re.search(
+        "cache_load": [line for line in lines if not re.search(
+            r"fail|error|cannot|unable|not |miss|invalid", line, re.I) and re.search(
             r"engine.{0,90}(?:loaded|deserialized).{0,30}(?:disk|cache|file)|"
-            r"(?:deserialize|load)(?:d|ing)?.{0,90}engine.{0,30}(?:disk|cache|file)", line, re.I)],
+            r"(?:deserialized|loaded).{0,90}engine.{0,30}(?:disk|cache|file)", line, re.I)],
         "engine_build": [line for line in lines if re.search(
             r"(?:building|built).{0,80}(?:TensorRT|engine)|(?:engine|TensorRT).{0,80}build time", line, re.I)],
     }
@@ -66,24 +109,44 @@ def main():
     for language, phase in plan():
         target = args.output / language / phase
         if (target / "audit.json").is_file():
-            continue
+            previous = json.loads((target / "audit.json").read_text())
+            if previous.get("assignments") and previous.get("settings") and previous.get("libraries"):
+                continue
 
         def work():
-            target.mkdir(parents=True, exist_ok=True)
-            cache = args.output / language / "engine-cache"
+            cache = target.parent / "engine-cache"
+            stale = [target]
+            if phase == "cache-seed":
+                stale.extend([cache, target.parent / "cache-reuse"])
+            if any(path.exists() for path in stale):
+                desktop.archive_cell(stale, "incomplete-audit")
+            target.mkdir(parents=True)
             cache.mkdir(exist_ok=True)
             before = sorted(str(path.relative_to(cache)) for path in cache.rglob("*.engine"))
             if phase == "cache-reuse" and not before:
                 raise RuntimeError(f"{language}: no seed engine available for cache reuse")
             log_path = target / "container.log"
-            with log_path.open("w") as log:
+            paths = (list((args.contexts / "engines").glob("seggpt_n1_*.engine"))
+                     if phase == "context" else [cache / path for path in before])
+            with engine_reads(paths) as reads, log_path.open("w") as log:
                 desktop.run_container(command(language, phase, args.data, args.models, args.contexts,
                                        target, args.rust_binary, cache),
                                stdout=log, stderr=subprocess.STDOUT, check=True, timeout=1800)
             profile = max(target.glob("ort-profile*.json"), key=lambda path: path.stat().st_mtime)
             result = evidence(log_path.read_text())
             result.update(round2_ort_profile.summarize(json.loads(profile.read_text())))
-            result.update(cache_files_before=before,
+            libraries = {}
+            for line in (target / "runtime-sha256.txt").read_text().splitlines():
+                digest, path = line.split(maxsplit=1)
+                if not re.fullmatch("[0-9a-f]{64}", digest):
+                    raise ValueError("原生函式庫雜湊不完整")
+                libraries[path] = digest
+            if not libraries:
+                raise ValueError("缺少實際載入的原生函式庫")
+            result.update(settings=settings(result["options"]), libraries=libraries,
+                          engine_atime_ns=reads, cache_status=cache_status(
+                              phase, result["cache_load"], result["engine_build"], bool(reads)),
+                          cache_files_before=before,
                           cache_files_after=sorted(str(path.relative_to(cache))
                                                    for path in cache.rglob("*.engine")))
             desktop.write_json(target / "audit.json", result)
