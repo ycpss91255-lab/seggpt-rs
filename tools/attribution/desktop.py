@@ -11,6 +11,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import tempfile
+from uuid import uuid4
 from threading import Event, Thread
 from time import monotonic, sleep, time
 
@@ -158,6 +159,93 @@ def check_start(seconds):
     now = clock()
     if next_start(now, seconds) != now:
         raise WindowClosed
+
+
+def overrun(started, now, remaining=0):
+    close = started.replace(hour=22, minute=0, second=0, microsecond=0)
+    limit = close + timedelta(minutes=5)
+    return now >= limit or (now >= close and now + timedelta(seconds=remaining) > limit)
+
+
+def stop_owned(cidfile, name, token):
+    """只對本次 docker run 回寫且仍符合身分的完整 ID 操作。"""
+    if not cidfile.exists():
+        return
+    cid = cidfile.read_text().strip()
+    if len(cid) != 64 or any(c not in "0123456789abcdef" for c in cid):
+        raise RuntimeError("容器 ID 尚未確認")
+    result = subprocess.run(["docker", "inspect", "--type", "container", cid],
+                            text=True, capture_output=True, timeout=10)
+    if result.returncode:
+        if "No such" in result.stderr:
+            return
+        raise RuntimeError("無法查核容器身分")
+    info, = json.loads(result.stdout)
+    labels = info["Config"]["Labels"] or {}
+    if (info["Id"] != cid or info["Name"] != "/" + name or
+            labels.get("seggpt.local") != "i31" or labels.get("seggpt.run") != token):
+        raise RuntimeError("容器身分不符，拒絕停止")
+    subprocess.run(["docker", "stop", "--time", "1", cid],
+                   capture_output=True, check=True, timeout=15)
+
+
+@contextmanager
+def watched(command_line, *, seconds, duration=0):
+    """監看具名程序，無可觀測進度時等到寬限上限。"""
+    if command_line[:2] != ["docker", "run"]:
+        raise ValueError("須為具名的 docker run")
+    name = command_line[command_line.index("--name") + 1]
+    token = uuid4().hex
+    with tempfile.TemporaryDirectory() as tmp:
+        cid = Path(tmp) / "cid"
+        args = [*command_line[:2], "--cidfile", str(cid), "--label", "seggpt.local=i31",
+                "--label", f"seggpt.run={token}", *command_line[2:]]
+        done = Event()
+        expired = Event()
+        errors = []
+        started = clock()
+        check_start(seconds)
+        begin = monotonic()
+
+        def stop():
+            stop_owned(cid, name, token)
+
+        def watch():
+            while not done.wait(5):
+                remaining = max(0, duration - (monotonic() - begin))
+                if overrun(started, clock(), remaining):
+                    expired.set()
+                    try:
+                        if not cid.exists() or not cid.stat().st_size:
+                            continue
+                        stop()
+                    except Exception as error:
+                        errors.append(error)
+                    return
+
+        thread = Thread(target=watch, daemon=True)
+        thread.start()
+        try:
+            yield args, stop
+        finally:
+            done.set()
+            thread.join()
+            if errors:
+                raise errors[0]
+            stop()
+            if expired.is_set() or overrun(started, clock()):
+                raise WindowClosed("超過當日收尾門檻")
+
+
+def archive_cell(paths, reason):
+    attempts = paths[0].parent / "attempts"
+    attempts.mkdir(parents=True, exist_ok=True)
+    archive = Path(tempfile.mkdtemp(dir=attempts))
+    for path in paths:
+        if path.exists():
+            path.rename(archive / path.name)
+    write_json(archive / "retry.json", {"status": "retry", "reason": reason,
+                                       "time": clock().isoformat()})
 
 
 def qualify(seconds, start_gib):
