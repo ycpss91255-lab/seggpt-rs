@@ -4,6 +4,7 @@ import ctypes
 import mmap
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -42,18 +43,31 @@ def residency(path):
             return sum(value & 1 for value in vector), count
 
 
+INPUTS = ("model", "target", "reference", "mask")
+
+
+def verified(state, cache):
+    return (set(state) == set(INPUTS) and cache in {"warm", "cold"}
+            and all(total > 0 and resident == (total if cache == "warm" else 0)
+                    for resident, total in state.values()))
+
+
 def cache_state(paths, cache):
-    observations = {}
+    if cache not in {"warm", "cold"}:
+        raise ValueError(cache)
     for path in paths:
-        if cache == "warm":
-            with path.open("rb") as stream:
+        with path.open("rb") as stream:
+            if cache == "warm":
                 while stream.read(8 * 1024 * 1024):
                     pass
-        else:
-            with path.open("rb") as stream:
+            else:
+                info = os.fstat(stream.fileno())
+                uid = os.geteuid()
+                if not uid or info.st_uid != uid or not stat.S_ISREG(info.st_mode):
+                    raise PermissionError("只允許非 root 使用者對自有一般檔案提出快取建議")
                 os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-        observations[path.name] = residency(path)
-    return observations
+    # 所有輸入處理完才核對，避免同名影像互相覆蓋。
+    return {key: residency(path) for key, path in zip(INPUTS, paths, strict=True)}
 
 
 def python_worker():
@@ -95,10 +109,14 @@ def main():
         for step in plan(cache):
             target = args.output / cache / step.name
             if (target / "result.json").is_file():
-                continue
+                old = json.loads((target / "result.json").read_text())
+                if verified(old.get("file_cache_residency", {}), cache) and desktop.completed_result(old):
+                    continue
 
             def work():
-                target.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    desktop.archive_cell([target], "incomplete-cache-evidence")
+                target.mkdir(parents=True)
                 command = desktop.command(step, args.data, args.models, args.models, target,
                                           nice=True, timed=True, rust_binary=args.rust_binary)
                 command[2:2] = ["--label", "seggpt.local=i31"]
@@ -119,24 +137,27 @@ def main():
                 except (OSError, AttributeError) as error:
                     if cache == "warm":
                         raise
-                    desktop.write_json(args.output / "cold-unavailable.json", {"reason": str(error)})
+                    desktop.write_json(args.output / "cold-unavailable.json", {"reason": type(error).__name__, "step": step.name})
                     return False
-                expected = all(resident == (total if cache == "warm" else 0)
-                               for resident, total in state.values())
-                if not expected:
+                if not verified(state, cache):
                     if cache == "warm":
                         raise RuntimeError("warm file-cache residency was not verified")
-                    desktop.write_json(args.output / "cold-unavailable.json", {"residency": state})
+                    desktop.write_json(args.output / "cold-unavailable.json", {"residency": state, "step": step.name})
                     return False
                 with (target / "container.log").open("w") as log:
                     with desktop.watched(command, seconds=630) as (cmd, _):
                         result = desktop.measure(cmd, timeout=600, resolve_pid=pid, stderr=log)
+                if not desktop.completed_result(result):
+                    raise ValueError("冷啟動計時或 RSS 不完整")
                 result["file_cache_residency"] = state
                 desktop.write_json(target / "result.json", result)
                 return True
 
             if not desktop.run_cell(750, work, retry=lambda: desktop.archive_cell([target], "window")):
                 break
+        else:
+            if cache == "cold":
+                (args.output / "cold-unavailable.json").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

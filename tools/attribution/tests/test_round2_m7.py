@@ -18,3 +18,24 @@ class ColdStartTest(unittest.TestCase):
                                    lambda: events.append("decode") or "images")
         self.assertEqual(events, ["session", "trim", "decode"])
         self.assertEqual(result, ("session", "images"))
+
+    def test_refuses_unowned_cold_file_before_fadvise(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        with TemporaryDirectory() as tmp, patch.object(round2_m7.os, "geteuid", return_value=-1), \
+                patch.object(round2_m7.os, "posix_fadvise") as advise:
+            path = Path(tmp)/"model"
+            path.write_bytes(b"x")
+            with self.assertRaises(PermissionError):
+                round2_m7.cache_state([path], "cold")
+            advise.assert_not_called()
+
+    def test_cache_verification_requires_all_four_nonempty_inputs(self):
+        self.assertTrue(hasattr(round2_m7, "verified"))
+        cold = {key: (0, 3) for key in ("model", "target", "reference", "mask")}
+        self.assertTrue(round2_m7.verified(cold, "cold"))
+        self.assertFalse(round2_m7.verified(cold, "warm"))
+        self.assertFalse(round2_m7.verified(dict(cold, mask=(0, 0)), "cold"))
+        self.assertFalse(round2_m7.verified(dict(cold, model=(1, 3)), "cold"))
+        self.assertFalse(round2_m7.verified({}, "cold"))
