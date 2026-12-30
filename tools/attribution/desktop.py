@@ -2,6 +2,8 @@
 import argparse
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import date, datetime, time as daytime, timedelta
+from zoneinfo import ZoneInfo
 import fcntl
 import json
 import os
@@ -123,13 +125,97 @@ def host_memory_kib():
     return available_kib(Path("/proc/meminfo").read_text())
 
 
-def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0):
+TAIPEI = ZoneInfo("Asia/Taipei")
+HOLIDAYS = frozenset({date(2027, 1, 1)})
+FIRST_DAY = date(2026, 12, 30)
+LAST_DAY = date(2027, 1, 29)
+
+
+def clock():
+    return datetime.now(TAIPEI)
+
+
+def next_start(now, seconds, holidays=HOLIDAYS):
+    """回傳最早候選時間。未核對的日曆不開格。"""
+    if now.utcoffset() is None or not 0 < seconds < 19 * 3600:
+        raise ValueError("須提供含時區時間與可在單一時段完成的秒數")
+    now = now.astimezone(TAIPEI)
+    day = max(now.date(), FIRST_DAY)
+    while day <= LAST_DAY:
+        if day.weekday() < 5 and day not in holidays:
+            start = max(now, datetime.combine(day, daytime(3), TAIPEI))
+            if start + timedelta(seconds=seconds) < datetime.combine(day, daytime(22), TAIPEI):
+                return start
+        day += timedelta(days=1)
+    return None
+
+
+class WindowClosed(Exception):
+    """本格不再符合開工條件，交由外層釋鎖重排。"""
+
+
+def check_start(seconds):
+    now = clock()
+    if next_start(now, seconds) != now:
+        raise WindowClosed
+
+
+def qualify(seconds, start_gib):
+    check_start(seconds)
+    wait_for_host(start_gib, max_load=2, quiet_seconds=60,
+                  check=lambda elapsed: check_start(seconds - min(elapsed, 60)))
+    check_start(seconds - 60)
+
+
+def run_cell(seconds, work, *, start_gib=6, retry=None):
+    """共用鎖涵蓋完整一格，包含配對內第二次負載檢查。"""
+    inherited = os.environ.get("SEGGPT_I31_LOCK_FD")
+    if inherited:
+        fd = int(inherited)
+        if not os.path.samestat(os.fstat(fd), LOCK.stat()):
+            raise RuntimeError("繼承的 fd 未指向桌機佇列鎖")
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    if seconds <= 60:
+        raise ValueError("預算須含安靜窗與量測時間")
+    while True:
+        now = clock()
+        candidate = next_start(now, seconds)
+        if candidate != now:
+            if candidate is None:
+                print("等待更新假日日曆", flush=True)
+                sleep(3600)
+            else:
+                sleep(min(3600, (candidate - now).total_seconds()))
+            continue
+        with desktop_lock(nonblocking=True) as acquired:
+            if acquired:
+                try:
+                    qualify(seconds, start_gib)
+                except WindowClosed:
+                    continue
+                started = clock()
+                print(f"開格 {started.isoformat()} 預算 {seconds}s（含安靜窗）", flush=True)
+                try:
+                    return work()
+                except WindowClosed:
+                    if retry is None:
+                        raise
+                    retry()
+                finally:
+                    print(f"離格 {clock().isoformat()}", flush=True)
+                continue
+        sleep(5)
+
+
+def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0, check=None):
     quiet_since = None
     while True:
         now = monotonic()
         quiet = (host_memory_kib() >= start_gib * GIB_KIB
                  and (max_load is None or os.getloadavg()[0] <= max_load)
                  and not subprocess.check_output(["docker", "ps", "-q"], text=True, timeout=15).strip())
+        if check:
+            check(now - quiet_since if quiet and quiet_since is not None else 0)
         if quiet:
             if quiet_since is None:
                 quiet_since = now
@@ -141,15 +227,25 @@ def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0):
 
 
 @contextmanager
-def desktop_lock():
+def desktop_lock(*, nonblocking=False):
     LOCK.parent.mkdir(exist_ok=True)
     inherited = os.environ.get("SEGGPT_I31_LOCK_FD")
     handle = nullcontext(int(inherited)) if inherited else LOCK.open("a")
     with handle as lock_file:
         if inherited and not os.path.samestat(os.fstat(lock_file), LOCK.stat()):
             raise RuntimeError("繼承的 fd 未指向桌機佇列鎖")
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
+        except BlockingIOError:
+            if not nonblocking:
+                raise
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            if inherited and nonblocking:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
 @contextmanager
