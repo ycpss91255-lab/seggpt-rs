@@ -101,8 +101,9 @@ def prepare(workspace, output):
             sys.executable, "-m", "pip", "download", "--no-cache-dir", "--no-deps",
             "--dest", str(dependencies), "pip==25.1.1",
         ], check=True, stdout=log, stderr=subprocess.STDOUT)
-        with desktop.monitor(f"{PREFIX}-prepare", start_gib=8) as observations:
-            subprocess.run(preparation_command(workspace, output), check=True,
+        with desktop.monitor(f"{PREFIX}-prepare", start_gib=8, budget=3690,
+                             command=preparation_command(workspace, output)) as (observations, cmd):
+            subprocess.run(cmd, check=True,
                            stdout=log, stderr=subprocess.STDOUT, timeout=3600)
     desktop.write_json(status, {"host_samples": observations})
 
@@ -121,14 +122,13 @@ def main():
         for step, destination in steps:
             print(shlex.join(command(step, args.workspace, args.contexts, args.output, destination)))
         return
-    with desktop.desktop_lock():
-        args.output.mkdir(parents=True, exist_ok=True)
-        prepare(args.workspace, args.output)
-        for step, destination in steps:
-            desktop.run_measurement(
-                step, command(step, args.workspace, args.contexts, args.output, destination),
-                destination, resume=True,
-            )
+    args.output.mkdir(parents=True, exist_ok=True)
+    prepare(args.workspace, args.output)
+    for step, destination in steps:
+        desktop.run_measurement(
+            step, command(step, args.workspace, args.contexts, args.output, destination),
+            destination, resume=True,
+        )
 
 
 if __name__ == "__main__":

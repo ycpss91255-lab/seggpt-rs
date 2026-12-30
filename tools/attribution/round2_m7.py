@@ -91,12 +91,13 @@ def main():
     reference = case["refs"][0]
     files = [args.models / "seggpt_n1.onnx",
              *(metadata.parent / name for name in (case["target"], reference["image"], reference["mask"]))]
-    with desktop.desktop_lock():
-        for cache in ("warm", "cold"):
-            for step in plan(cache):
-                target = args.output / cache / step.name
-                if (target / "result.json").is_file():
-                    continue
+    for cache in ("warm", "cold"):
+        for step in plan(cache):
+            target = args.output / cache / step.name
+            if (target / "result.json").is_file():
+                continue
+
+            def work():
                 target.mkdir(parents=True, exist_ok=True)
                 command = desktop.command(step, args.data, args.models, args.models, target,
                                           nice=True, timed=True, rust_binary=args.rust_binary)
@@ -113,25 +114,29 @@ def main():
                         "docker", "inspect", "--format", "{{.State.Pid}}", step.name,
                     ], text=True, timeout=10))
 
-                desktop.wait_for_host(6, max_load=2, quiet_seconds=60)
                 try:
                     state = cache_state(files, cache)
                 except (OSError, AttributeError) as error:
                     if cache == "warm":
                         raise
                     desktop.write_json(args.output / "cold-unavailable.json", {"reason": str(error)})
-                    break
+                    return False
                 expected = all(resident == (total if cache == "warm" else 0)
                                for resident, total in state.values())
                 if not expected:
                     if cache == "warm":
                         raise RuntimeError("warm file-cache residency was not verified")
                     desktop.write_json(args.output / "cold-unavailable.json", {"residency": state})
-                    break
+                    return False
                 with (target / "container.log").open("w") as log:
-                    result = desktop.measure(command, timeout=600, resolve_pid=pid, stderr=log)
+                    with desktop.watched(command, seconds=630) as (cmd, _):
+                        result = desktop.measure(cmd, timeout=600, resolve_pid=pid, stderr=log)
                 result["file_cache_residency"] = state
                 desktop.write_json(target / "result.json", result)
+                return True
+
+            if not desktop.run_cell(750, work, retry=lambda: desktop.archive_cell([target], "window")):
+                break
 
 
 if __name__ == "__main__":

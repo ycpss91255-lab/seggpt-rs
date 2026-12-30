@@ -63,21 +63,21 @@ def main():
     for name in ("data", "models", "contexts", "output", "rust-binary"):
         parser.add_argument(f"--{name}", required=True, type=lambda path: Path(path).resolve())
     args = parser.parse_args()
-    with desktop.desktop_lock():
-        for language, phase in plan():
-            target = args.output / language / phase
-            if (target / "audit.json").is_file():
-                continue
+    for language, phase in plan():
+        target = args.output / language / phase
+        if (target / "audit.json").is_file():
+            continue
+
+        def work():
             target.mkdir(parents=True, exist_ok=True)
             cache = args.output / language / "engine-cache"
             cache.mkdir(exist_ok=True)
             before = sorted(str(path.relative_to(cache)) for path in cache.rglob("*.engine"))
             if phase == "cache-reuse" and not before:
                 raise RuntimeError(f"{language}: no seed engine available for cache reuse")
-            desktop.wait_for_host(6, max_load=2, quiet_seconds=60)
             log_path = target / "container.log"
             with log_path.open("w") as log:
-                subprocess.run(command(language, phase, args.data, args.models, args.contexts,
+                desktop.run_container(command(language, phase, args.data, args.models, args.contexts,
                                        target, args.rust_binary, cache),
                                stdout=log, stderr=subprocess.STDOUT, check=True, timeout=1800)
             profile = max(target.glob("ort-profile*.json"), key=lambda path: path.stat().st_mtime)
@@ -87,6 +87,8 @@ def main():
                           cache_files_after=sorted(str(path.relative_to(cache))
                                                    for path in cache.rglob("*.engine")))
             desktop.write_json(target / "audit.json", result)
+
+        desktop.run_cell(1890, work, retry=lambda: desktop.archive_cell([target], "window"))
 
 
 if __name__ == "__main__":

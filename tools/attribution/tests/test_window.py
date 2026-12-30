@@ -112,3 +112,32 @@ class WindowTest(unittest.TestCase):
             d.archive_cell(paths, "timeout")
             attempt, = (Path(tmp)/"attempts").iterdir()
             self.assertEqual({p.name for p in attempt.iterdir()}, {"retry.json", "python", "rust"})
+
+    def test_every_runner_uses_one_admission_path(self):
+        runners = ("trt_diagnostic", "a6", "ablation", "m7", "m6", "m4")
+        for key in runners:
+            code = Path(d.__file__).with_name("round2_" + key + ".py").read_text()
+            self.assertNotIn("desktop.wait_for_host(", code, key)
+            self.assertIn("desktop.run_cell(", code)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "LOCK", Path(tmp)/"lock"), \
+                patch.object(d, "clock", return_value=local("2027-01-01T05:00")), \
+                patch.object(d, "sleep", side_effect=InterruptedError), \
+                patch.object(d.subprocess, "Popen") as popen, self.assertRaises(InterruptedError):
+            with d.monitor("test", start_gib=8):
+                self.fail()
+        popen.assert_not_called()
+
+    def test_outside_window_never_reaches_docker(self):
+        import sys
+        from tools.attribution import round2_trt_diagnostic, round2_a6, round2_m4, round2_ablation
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "LOCK", Path(tmp)/"lock"), \
+                patch.object(d, "clock", return_value=local("2026-12-31T22:00")), \
+                patch.object(d, "sleep", side_effect=InterruptedError), \
+                patch.object(d.subprocess, "Popen") as popen:
+            for runner, keys in [(round2_trt_diagnostic, "contexts rust-binary"),
+                                 (round2_a6, "contexts rust-binary"),
+                                 (round2_m4, "rust-binary"), (round2_ablation, "")]:
+                flags = ["--" + k + "=" + tmp for k in ("data models output " + keys).split()]
+                with patch.object(sys, "argv", ["test", *flags]), self.assertRaises(InterruptedError):
+                    runner.main()
+            popen.assert_not_called()

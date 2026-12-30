@@ -255,7 +255,8 @@ def qualify(seconds, start_gib):
     check_start(seconds - 60)
 
 
-def run_cell(seconds, work, *, start_gib=6, retry=None):
+@contextmanager
+def admission(seconds, start_gib):
     """共用鎖涵蓋完整一格，包含配對內第二次負載檢查。"""
     inherited = os.environ.get("SEGGPT_I31_LOCK_FD")
     if inherited:
@@ -284,15 +285,27 @@ def run_cell(seconds, work, *, start_gib=6, retry=None):
                 started = clock()
                 print(f"開格 {started.isoformat()} 預算 {seconds}s（含安靜窗）", flush=True)
                 try:
-                    return work()
-                except WindowClosed:
-                    if retry is None:
-                        raise
-                    retry()
+                    yield
                 finally:
                     print(f"離格 {clock().isoformat()}", flush=True)
-                continue
+                return
         sleep(5)
+
+
+def run_cell(seconds, work, *, start_gib=6, retry=None):
+    while True:
+        with admission(seconds, start_gib):
+            try:
+                return work()
+            except WindowClosed:
+                if retry is None:
+                    raise
+                retry()
+
+
+def run_container(args, **kwargs):
+    with watched(args, seconds=kwargs["timeout"] + 30) as (command, _):
+        return subprocess.run(command, **kwargs)
 
 
 def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0, check=None):
@@ -337,8 +350,18 @@ def desktop_lock(*, nonblocking=False):
 
 
 @contextmanager
-def monitor(name, *, start_gib):
-    wait_for_host(start_gib, max_load=2, quiet_seconds=60)
+def monitor(name, *, start_gib, budget=690, qualified=False, command=None):
+    # 整對程序由外層持鎖，第二端仍須重新通過安靜窗。
+    with nullcontext() if qualified else admission(budget, start_gib):
+        if command is None:
+            raise ValueError("缺少受監看的容器命令")
+        with watched(command, seconds=budget - 60) as (args, stop_owned_run):
+            with sample_host(name, stop_owned_run) as observations:
+                yield observations, args
+
+
+@contextmanager
+def sample_host(name, stop_owned_run):
     stop = Event()
     errors = []
     observations = []
@@ -352,7 +375,7 @@ def monitor(name, *, start_gib):
                 require_memory(available)
             except HostMemoryPressure as error:
                 errors.append(error)
-                subprocess.run(["docker", "kill", name], capture_output=True, timeout=15)
+                stop_owned_run()
                 return
             cpu = counters.snapshot()
             observations.append({"seconds": monotonic() - start,
@@ -366,7 +389,6 @@ def monitor(name, *, start_gib):
     finally:
         stop.set()
         thread.join()
-        subprocess.run(["docker", "stop", "--time", "1", name], capture_output=True, timeout=15)
         if errors:
             raise errors[0]
 
@@ -473,12 +495,13 @@ def gpu_start_temperature():
     return {"timestamp_utc": timestamp, "temperature_c": float(temperature)}
 
 
-def execute(step, args, destination, *, require_window=False):
+def execute(step, args, destination, *, require_window=False, qualified_budget=None):
     destination.mkdir()
     load = None
     try:
         with ((destination / "container.log").open("w") as log,
-              monitor(step.name, start_gib=8) as load, monitor_gpu(destination)):
+              monitor(step.name, start_gib=8, command=args, budget=qualified_budget or 690,
+                      qualified=qualified_budget is not None) as (load, args), monitor_gpu(destination)):
             if step.round:
                 def pid():
                     return int(subprocess.check_output([
@@ -489,6 +512,7 @@ def execute(step, args, destination, *, require_window=False):
             else:
                 if require_window:
                     gpu_before = gpu_start_temperature()
+                    check_start((qualified_budget or 690) - 60)
                     window = measure_warm(args, log, count=100, timeout=600)
                 else:
                     subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)
@@ -523,6 +547,8 @@ def run_measurement(step, command_line, destination, *, resume, require_window=F
             else:
                 execute(step, command_line, destination)
             return
+        except WindowClosed:
+            archive_cell([destination], "window")
         except HostMemoryPressure as error:
             print(f"{step.name}：{error}，等待桌機恢復後重試", flush=True)
             resume_destination(destination)
@@ -561,17 +587,16 @@ def main():
 
     args.output.mkdir(parents=True, exist_ok=True)
     args.contexts.mkdir(parents=True, exist_ok=True)
-    with desktop_lock():
-        for step, destination, command_line in jobs:
-            if step is not None:
-                run_measurement(step, command_line, destination, resume=args.resume)
-                continue
-            destination.mkdir()
-            with (destination / "container.log").open("w") as log:
-                with monitor(destination.name, start_gib=18) as load, monitor_gpu(destination):
-                    subprocess.run(command_line, stdout=log, stderr=subprocess.STDOUT,
-                                   check=True, timeout=1800)
-            write_json(destination / "host-samples.json", load)
+    for step, destination, command_line in jobs:
+        if step is not None:
+            run_measurement(step, command_line, destination, resume=args.resume)
+            continue
+        destination.mkdir()
+        with (destination / "container.log").open("w") as log:
+            with monitor(destination.name, start_gib=18, budget=1890, command=command_line) as (load, command_line), monitor_gpu(destination):
+                subprocess.run(command_line, stdout=log, stderr=subprocess.STDOUT,
+                               check=True, timeout=1800)
+        write_json(destination / "host-samples.json", load)
 
 
 if __name__ == "__main__":

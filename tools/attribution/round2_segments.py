@@ -42,23 +42,22 @@ def summarize(results):
 
 def run(args):
     results = {}
-    with desktop.desktop_lock():
-        for repeat, step in plan():
-            destination = args.output / f"r{repeat}" / step.name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            command = desktop.command(
-                step, args.data, args.models, args.contexts, destination,
-                nice=True, timed=True, rust_binary=args.rust_binary,
-            )
-            command[2:2] = ["--label", "seggpt.local=i31"]
-            desktop.run_measurement(step, command, destination, resume=True, require_window=True)
-            statistics = json.loads((destination / "result.json").read_text())["statistics"]
-            for metric in ("preprocess_ms", "session_ms", "postprocess_ms", "end_to_end_ms"):
-                series = statistics[metric]["samples_ms"]
-                if len(series) != 100:
-                    raise ValueError(f"{step.name} r{repeat} {metric} must have 100 samples")
-            results[step.ep, step.n, repeat, step.language] = statistics
-        desktop.write_json(args.output / "summary.json", summarize(results))
+    for repeat, step in plan():
+        destination = args.output / f"r{repeat}" / step.name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        command = desktop.command(
+            step, args.data, args.models, args.contexts, destination,
+            nice=True, timed=True, rust_binary=args.rust_binary,
+        )
+        command[2:2] = ["--label", "seggpt.local=i31"]
+        desktop.run_measurement(step, command, destination, resume=True, require_window=True)
+        statistics = json.loads((destination / "result.json").read_text())["statistics"]
+        for metric in ("preprocess_ms", "session_ms", "postprocess_ms", "end_to_end_ms"):
+            series = statistics[metric]["samples_ms"]
+            if len(series) != 100:
+                raise ValueError(f"{step.name} r{repeat} {metric} must have 100 samples")
+        results[step.ep, step.n, repeat, step.language] = statistics
+    desktop.write_json(args.output / "summary.json", summarize(results))
 
 
 def main():

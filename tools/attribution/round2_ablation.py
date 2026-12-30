@@ -95,11 +95,12 @@ def main():
         parser.add_argument(f"--{name}", required=True, type=lambda path: Path(path).resolve())
     args = parser.parse_args()
     script = Path(__file__).resolve()
-    with desktop.desktop_lock():
-        for repeat, n, variant in plan():
-            destination = args.output / f"r{repeat}" / f"{variant}-n{n}"
-            if (destination / "complete.json").is_file():
-                continue
+    for repeat, n, variant in plan():
+        destination = args.output / f"r{repeat}" / f"{variant}-n{n}"
+        if (destination / "complete.json").is_file():
+            continue
+
+        def work():
             destination.mkdir(parents=True, exist_ok=True)
             step = desktop.Run("python", "cuda", n, 0)
             command = desktop.command(step, args.data, args.models, args.models, destination, nice=True)
@@ -108,15 +109,16 @@ def main():
                 command[2:2] = ["-e", f"{key}={value}"]
             module = command.index("-m")
             command[module:module + 2] = ["/round2_ablation.py", "--worker", variant, str(n)]
-            desktop.wait_for_host(6, max_load=2, quiet_seconds=60)
             with (destination / "container.log").open("w") as log:
-                subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=600, check=True)
+                desktop.run_container(command, stdout=log, stderr=subprocess.STDOUT, timeout=600, check=True)
             status = json.loads((destination / "input-parity.json").read_text())
             if not status["different_inputs"]:
                 result = json.loads((destination / f"sweep-n{n}" / "latency.json").read_text())
                 if len(result["preprocess_ms"]) != 100:
                     raise ValueError("expected 100 preprocessing samples")
             desktop.write_json(destination / "complete.json", status)
+
+        desktop.run_cell(690, work, retry=lambda: desktop.archive_cell([destination], "window"))
 
 
 if __name__ == "__main__":

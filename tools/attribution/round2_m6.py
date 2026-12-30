@@ -115,13 +115,21 @@ def run_one(step, model, body, target, *, rate, duration):
     result_path = target / "result.json"
     if result_path.is_file():
         return
+    def work():
+        return load_service(step, model, body, target, rate, duration)
+
+    desktop.run_cell(duration + 360, work, retry=lambda: desktop.archive_cell([target], "window"))
+
+
+def load_service(step, model, body, target, rate, duration):
+    result_path = target / "result.json"
     target.mkdir(parents=True, exist_ok=True)
     body_path = target / "request.bin"
     body_path.write_bytes(body)
     service_cpus, driver_cpus = split_cpus(os.sched_getaffinity(0))
-    desktop.wait_for_host(6, max_load=2, quiet_seconds=60)
-    with (target / "service.log").open("w") as service_log:
-        child = subprocess.Popen(service(step, model, service_cpus),
+    with (desktop.watched(service(step, model, service_cpus), seconds=duration + 300) as (cmd, stop_service),
+          (target / "service.log").open("w") as service_log):
+        child = subprocess.Popen(cmd,
                                  stdout=service_log, stderr=subprocess.STDOUT)
         stop = Event()
         sampler = None
@@ -138,7 +146,8 @@ def run_one(step, model, body, target, *, rate, duration):
             )
             readiness_args = driver(step, body_path, driver_cpus, [])
             readiness_args[readiness_args.index("-m"):] = ["-c", readiness]
-            subprocess.run(readiness_args, check=True, timeout=180)
+            with desktop.watched(readiness_args, seconds=duration + 270) as (ready, _):
+                subprocess.run(ready, check=True, timeout=180)
             flags = ["--rate", str(rate), "--duration", str(duration), "--parallel", str(step.parallel)]
 
             def sample():
@@ -154,8 +163,9 @@ def run_one(step, model, body, target, *, rate, duration):
             sampler = Thread(target=sample)
             sampler.start()
             with desktop.monitor_gpu(target):
-                data = subprocess.check_output(driver(step, body_path, driver_cpus, flags),
-                                               text=True, timeout=duration + 60)
+                with desktop.watched(driver(step, body_path, driver_cpus, flags),
+                                     seconds=duration + 90, duration=duration) as (load, _):
+                    data = subprocess.check_output(load, text=True, timeout=duration + 60)
             result = json.loads(data)
             result.update(rate=rate, service_cpus=service_cpus, driver_cpus=driver_cpus, rss=rss)
             loaded_duration = result["duration_seconds"]
@@ -173,8 +183,7 @@ def run_one(step, model, body, target, *, rate, duration):
             if sampler:
                 sampler.join()
             if started or child.poll() is None:
-                subprocess.run(["docker", "stop", "--time", "2", step.name],
-                               stdout=service_log, stderr=subprocess.STDOUT, timeout=15, check=False)
+                stop_service()
             child.wait(timeout=15)
 
 
@@ -192,10 +201,9 @@ def main():
         parser.add_argument(f"--{name}", required=True, type=lambda path: Path(path).resolve())
     parser.add_argument("--rate", type=float, default=2)
     args = parser.parse_args()
-    with desktop.desktop_lock():
-        for step in plan():
-            run_one(step, args.models / "seggpt_n1.onnx", request(args.data, 1),
-                    args.output / step.name, rate=args.rate, duration=600)
+    for step in plan():
+        run_one(step, args.models / "seggpt_n1.onnx", request(args.data, 1),
+                args.output / step.name, rate=args.rate, duration=600)
 
 
 if __name__ == "__main__":

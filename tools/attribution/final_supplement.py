@@ -44,41 +44,40 @@ def compare_segment(baseline, result):
 
 
 def run(args):
-    with desktop.desktop_lock():
-        differences = []
-        for repeat, step in segmented_plan():
-            directory = args.output / "segments" / f"r{repeat}" / step.name
-            directory.parent.mkdir(parents=True, exist_ok=True)
-            command = desktop.command(
-                step, args.workspace / "data", args.workspace / "output/onnx", args.contexts,
-                directory, nice=True, timed=True, rust_binary=args.rust_binary,
-            )
-            print(f"分段第 {repeat} 輪 {step.name}", flush=True)
-            desktop.run_measurement(step, command, directory, resume=True, require_window=True)
-            result = json.loads((directory / "result.json").read_text())
-            for key in ("preprocess_ms", "session_ms", "postprocess_ms", "end_to_end_ms"):
-                if len(result["statistics"][key]["samples_ms"]) != 100:
-                    raise RuntimeError(f"{step.name} 的 {key} 缺少 100 筆樣本")
-            baseline = json.loads((args.baseline / step.name / "result.json").read_text())
-            differences.append({"round": repeat, "run": step.name, **compare_segment(baseline, result)})
-        desktop.write_json(args.output / "segment-baseline-differences.json", differences)
+    differences = []
+    for repeat, step in segmented_plan():
+        directory = args.output / "segments" / f"r{repeat}" / step.name
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        command = desktop.command(
+            step, args.workspace / "data", args.workspace / "output/onnx", args.contexts,
+            directory, nice=True, timed=True, rust_binary=args.rust_binary,
+        )
+        print(f"分段第 {repeat} 輪 {step.name}", flush=True)
+        desktop.run_measurement(step, command, directory, resume=True, require_window=True)
+        result = json.loads((directory / "result.json").read_text())
+        for key in ("preprocess_ms", "session_ms", "postprocess_ms", "end_to_end_ms"):
+            if len(result["statistics"][key]["samples_ms"]) != 100:
+                raise RuntimeError(f"{step.name} 的 {key} 缺少 100 筆樣本")
+        baseline = json.loads((args.baseline / step.name / "result.json").read_text())
+        differences.append({"round": repeat, "run": step.name, **compare_segment(baseline, result)})
+    desktop.write_json(args.output / "segment-baseline-differences.json", differences)
 
-        for index, step in enumerate(telemetry_plan()):
-            directory = args.output / "telemetry" / step.name
-            directory.parent.mkdir(parents=True, exist_ok=True)
-            command = supplement_driver.command(
-                step, args.workspace, args.contexts, args.supplement_root, directory,
-            )
-            print(f"暖機遙測 {index + 1}/14 {step.name}", flush=True)
-            desktop.run_measurement(step, command, directory, resume=True, require_window=True)
-            result = json.loads((directory / "result.json").read_text())
-            if "gpu_before_inference_run" not in result:
-                raise RuntimeError(f"{step.name} 缺少起跑前 GPU 溫度")
-            metrics = desktop_report.infer_gpu(directory)
-            if metrics["status"]:
-                print(f"{step.name}：{metrics['status']}", flush=True)
-                if index == 0:
-                    raise RuntimeError("首組暖機遙測的推論窗驗收未通過")
+    for index, step in enumerate(telemetry_plan()):
+        directory = args.output / "telemetry" / step.name
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        command = supplement_driver.command(
+            step, args.workspace, args.contexts, args.supplement_root, directory,
+        )
+        print(f"暖機遙測 {index + 1}/14 {step.name}", flush=True)
+        desktop.run_measurement(step, command, directory, resume=True, require_window=True)
+        result = json.loads((directory / "result.json").read_text())
+        if "gpu_before_inference_run" not in result:
+            raise RuntimeError(f"{step.name} 缺少起跑前 GPU 溫度")
+        metrics = desktop_report.infer_gpu(directory)
+        if metrics["status"]:
+            print(f"{step.name}：{metrics['status']}", flush=True)
+            if index == 0:
+                raise RuntimeError("首組暖機遙測的推論窗驗收未通過")
 
 
 def main():

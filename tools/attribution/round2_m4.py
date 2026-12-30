@@ -34,15 +34,15 @@ def main():
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive")
-    with desktop.desktop_lock():
-        for repeat, step in plan():
-            target = args.output / f"r{repeat}" / step.name
-            if (target / "result.json").is_file():
-                continue
+    for repeat, step in plan():
+        target = args.output / f"r{repeat}" / step.name
+        if (target / "result.json").is_file():
+            continue
+
+        def work():
             target.mkdir(parents=True, exist_ok=True)
-            desktop.wait_for_host(6, max_load=2, quiet_seconds=60)
             with (target / "container.log").open("w") as log:
-                subprocess.run(command(step, args.data, args.models, target, args.rust_binary, args.threads),
+                desktop.run_container(command(step, args.data, args.models, target, args.rust_binary, args.threads),
                                stdout=log, stderr=subprocess.STDOUT, check=True, timeout=1800)
             raw = json.loads((target / f"sweep-n{step.n}" / "latency.json").read_text())
             if any(len(raw[key]) != 100 for key in ("end_to_end_ms", "session_ms")):
@@ -52,6 +52,8 @@ def main():
                 "end_to_end_ms": desktop.latency(raw["end_to_end_ms"]),
                 "session_ms": desktop.latency(raw["session_ms"]),
             })
+
+        desktop.run_cell(1890, work, retry=lambda: desktop.archive_cell([target], "window"))
 
 
 if __name__ == "__main__":

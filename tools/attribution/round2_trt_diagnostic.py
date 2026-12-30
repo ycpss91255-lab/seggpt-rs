@@ -69,26 +69,28 @@ def main():
     for name in ("data", "models", "contexts", "output", "rust-binary"):
         parser.add_argument(f"--{name}", required=True, type=lambda path: Path(path).resolve())
     args = parser.parse_args()
-    with desktop.desktop_lock():
-        for step in plan():
-            target = args.output / step.name
-            if any(path.is_file() for path in args.output.glob(f"{target.name}*/profile-summary.json")):
-                continue
-            destination = target
-            attempt = 0
-            while destination.exists():
-                attempt += 1
-                destination = target.with_name(f"{target.name}-attempt-{attempt}")
+    for step in plan():
+        target = args.output / step.name
+        if any(path.is_file() for path in args.output.glob(f"{target.name}*/profile-summary.json")):
+            continue
+        destination = target
+        attempt = 0
+        while destination.exists():
+            attempt += 1
+            destination = target.with_name(f"{target.name}-attempt-{attempt}")
+
+        def work():
             destination.mkdir(parents=True)
-            desktop.wait_for_host(6, max_load=2, quiet_seconds=60)
             with (destination / "container.log").open("w") as log:
-                subprocess.run(
+                desktop.run_container(
                     command(step, args.data, args.models, args.contexts, destination, args.rust_binary),
                     stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600,
                 )
             profile, = destination.glob("ort-profile*.json")
             result = round2_ort_profile.summarize(json.loads(profile.read_text()))
             desktop.write_json(destination / "profile-summary.json", result)
+
+        desktop.run_cell(690, work, retry=lambda: desktop.archive_cell([destination], "window"))
 
 
 if __name__ == "__main__":

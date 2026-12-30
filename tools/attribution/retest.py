@@ -109,22 +109,21 @@ def execute_plan(report, source, output, workspace, contexts, *, rust_binary=Non
             raise ValueError("Rust 重測須指定已驗證的時間標記執行檔")
         with rust_binary.open("rb") as worker:
             rust_hash = file_digest(worker, "sha256").hexdigest()
-    with desktop.desktop_lock():
-        output.mkdir(parents=True, exist_ok=True)
-        for row in report["runs"]:
-            step = desktop.Run(**{key: row[key] for key in ("language", "ep", "n", "round")})
-            destination = output / step.name
-            args = desktop.command(step, workspace / "data", workspace / "output/onnx",
-                                   contexts, destination, nice=True, timed=True, rust_binary=rust_binary)
-            desktop.run_measurement(step, args, destination, resume=True, require_window=True)
-            path = destination / "result.json"
-            result = json.loads(path.read_text())
-            result["retest"] = {
-                "reason": row["reason"], "external": summarize_external(result["host_samples"], threshold),
-            }
-            if step.language == "rust":
-                result["retest"]["rust_worker_sha256"] = rust_hash
-            desktop.write_json(path, result)
+    output.mkdir(parents=True, exist_ok=True)
+    for row in report["runs"]:
+        step = desktop.Run(**{key: row[key] for key in ("language", "ep", "n", "round")})
+        destination = output / step.name
+        args = desktop.command(step, workspace / "data", workspace / "output/onnx",
+                               contexts, destination, nice=True, timed=True, rust_binary=rust_binary)
+        desktop.run_measurement(step, args, destination, resume=True, require_window=True)
+        path = destination / "result.json"
+        result = json.loads(path.read_text())
+        result["retest"] = {
+            "reason": row["reason"], "external": summarize_external(result["host_samples"], threshold),
+        }
+        if step.language == "rust":
+            result["retest"]["rust_worker_sha256"] = rust_hash
+        desktop.write_json(path, result)
 
 
 def main():
