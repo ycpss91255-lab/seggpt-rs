@@ -27,3 +27,17 @@ class AblationTest(unittest.TestCase):
         self.assertEqual(round2_ablation.mismatches(reference, reference), [])
         changed = {**reference, "masks": Array(b"c")}
         self.assertEqual(round2_ablation.mismatches(reference, changed), ["masks"])
+
+    def test_decompose_only_equivalent_inputs_in_each_round(self):
+        self.assertTrue(hasattr(round2_ablation, "decompose"))
+        values = {"baseline": 22, "allocator": 19, "preallocated": 17,
+                  "allocator-preallocated": 16, "blob": None, "allocator-blob": 11}
+        parts = round2_ablation.decompose(values, 10)
+        self.assertEqual(parts["preallocated"], {
+            "allocator_ms": 3, "implementation_ms": 3, "remaining_ms": 6,
+            "implementation_alone_ms": 5, "interaction_ms": -2, "total_ms": 12})
+        self.assertIsNone(parts["blob"])
+        self.assertIsNone(round2_ablation.decompose(values, None)["preallocated"])
+
+    def test_reject_extra_input_tensor(self):
+        self.assertEqual(round2_ablation.mismatches({}, {"extra": 1}), ["extra"])

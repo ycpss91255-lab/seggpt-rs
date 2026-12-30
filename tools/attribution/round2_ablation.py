@@ -29,7 +29,56 @@ def mismatches(reference, candidate):
         key for key, expected in reference.items()
         if key not in candidate or expected.dtype != candidate[key].dtype
         or expected.shape != candidate[key].shape or expected.tobytes() != candidate[key].tobytes()
-    ]
+    ] + sorted(candidate.keys() - reference.keys())
+
+
+def decompose(values, rust):
+    # 先改 allocator，再改寫法。剩餘差包含兩套實作與批次差異。
+    baseline, allocator_only = values["baseline"], values["allocator"]
+    parts = {}
+    for name in ("preallocated", "blob"):
+        alone, combined = values[name], values["allocator-" + name]
+        if None in (baseline, allocator_only, alone, combined, rust):
+            parts[name] = None
+            continue
+        parts[name] = {
+            "allocator_ms": baseline - allocator_only,
+            "implementation_ms": allocator_only - combined,
+            "remaining_ms": combined - rust,
+            "implementation_alone_ms": baseline - alone,
+            "interaction_ms": (allocator_only - combined) - (baseline - alone),
+            "total_ms": baseline - rust,
+        }
+    return parts
+
+
+def summarize(output):
+    from tools.attribution import desktop
+    rows = []
+    for repeat in range(1, 4):
+        for n in desktop.COUNTS:
+            values = {}
+            for variant in VARIANTS:
+                target = output / f"r{repeat}" / f"{variant}-n{n}"
+                status = json.loads((target / "complete.json").read_text())
+                if status["different_inputs"]:
+                    values[variant] = None
+                    continue
+                raw = json.loads((target / f"sweep-n{n}/latency.json").read_text())
+                samples = raw["preprocess_ms"]
+                if len(samples) != 100:
+                    raise ValueError("前處理樣本數不足")
+                values[variant] = desktop.latency(samples)["p50_ms"]
+            name = desktop.Run("rust", "cuda", n, 0).name
+            file = output.parent / "segments" / f"r{repeat}" / name / "result.json"
+            data = json.loads(file.read_text())
+            samples = data["statistics"]["preprocess_ms"]["samples_ms"]
+            if len(samples) != 100:
+                raise ValueError("Rust FP32 前處理樣本數不足")
+            rust = desktop.latency(samples)["p50_ms"]
+            rows.append({"repeat": repeat, "n": n, "python_p50_ms": values,
+                         "rust_segment_p50_ms": rust, "parts": decompose(values, rust)})
+    return rows
 
 
 def optimized(common, variant):
@@ -103,7 +152,7 @@ def main():
         def work():
             destination.mkdir(parents=True, exist_ok=True)
             step = desktop.Run("python", "cuda", n, 0)
-            command = desktop.command(step, args.data, args.models, args.models, destination, nice=True)
+            command = desktop.command(step, args.data, args.models, args.models, destination, nice=True, timed=True)
             command[2:2] = ["--label", "seggpt.local=i31", "-v", f"{script}:/round2_ablation.py:ro"]
             for key, value in allocator(variant).items():
                 command[2:2] = ["-e", f"{key}={value}"]
@@ -112,6 +161,9 @@ def main():
             with (destination / "container.log").open("w") as log:
                 desktop.run_container(command, stdout=log, stderr=subprocess.STDOUT, timeout=600, check=True)
             status = json.loads((destination / "input-parity.json").read_text())
+            for key, value in allocator(variant).items():
+                if status["allocator"].get(key) != value:
+                    raise ValueError("allocator 門檻未生效")
             if not status["different_inputs"]:
                 result = json.loads((destination / f"sweep-n{n}" / "latency.json").read_text())
                 if len(result["preprocess_ms"]) != 100:
@@ -119,6 +171,7 @@ def main():
             desktop.write_json(destination / "complete.json", status)
 
         desktop.run_cell(690, work, retry=lambda: desktop.archive_cell([destination], "window"))
+    desktop.write_json(args.output / "summary.json", summarize(args.output))
 
 
 if __name__ == "__main__":
