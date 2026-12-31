@@ -1,5 +1,6 @@
 from importlib.util import find_spec
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -68,3 +69,25 @@ class CPUUsageTest(unittest.TestCase):
         ):
             desktop.wait_for_host(8, max_load=2, quiet_seconds=60)
         self.assertEqual(sleep.call_count, 4)
+
+    def test_docker_query_failure_restarts_full_quiet_window(self):
+        command = ["docker", "ps", "-q"]
+        for error in (subprocess.CalledProcessError(1, command),
+                      subprocess.TimeoutExpired(command, 15)):
+            elapsed = []
+            with (
+                self.subTest(error=type(error).__name__),
+                patch.object(desktop, "host_memory_kib", return_value=8 * desktop.GIB_KIB),
+                patch.object(desktop.os, "getloadavg", return_value=(2, 0, 0)),
+                patch.object(subprocess, "check_output", side_effect=("", "", error, "", "", "")) as ps,
+                patch.object(desktop, "monotonic", side_effect=(0, 30, 60, 80, 139, 140)),
+                patch.object(desktop, "sleep") as sleep,
+            ):
+                try:
+                    desktop.wait_for_host(8, max_load=2, quiet_seconds=60, check=elapsed.append)
+                except subprocess.SubprocessError as exc:
+                    self.fail(f"Docker 查詢失敗後未重試：{exc}")
+                self.assertEqual(elapsed, [0, 30, 0, 0, 59, 60])
+                self.assertEqual(sleep.call_count, 5)
+                sleep.assert_called_with(5)
+                ps.assert_called_with(command, text=True, timeout=15)

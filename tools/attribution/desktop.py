@@ -313,8 +313,13 @@ def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0, check=None):
     while True:
         now = monotonic()
         quiet = (host_memory_kib() >= start_gib * GIB_KIB
-                 and (max_load is None or os.getloadavg()[0] <= max_load)
-                 and not subprocess.check_output(["docker", "ps", "-q"], text=True, timeout=15).strip())
+                 and (max_load is None or os.getloadavg()[0] <= max_load))
+        if quiet:
+            try:
+                quiet = not subprocess.check_output(["docker", "ps", "-q"], text=True, timeout=15).strip()
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                print(f"Docker 查詢失敗（{type(error).__name__}），重設安靜窗後重試", flush=True)
+                quiet = False
         if check:
             check(now - quiet_since if quiet and quiet_since is not None else 0)
         if quiet:
