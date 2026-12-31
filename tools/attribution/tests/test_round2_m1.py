@@ -36,3 +36,32 @@ class HttpMatrixTest(unittest.TestCase):
             self.assertEqual(result["error_rate"], 0.25)
             self.assertEqual(result["rss_peak_kib"], 20)
             self.assertTrue(result["gpu"]["status"])
+
+    def test_invalid_pilot_rate_never_becomes_formal_rate(self):
+        for value in (float("nan"), float("inf"), 0.0001):
+            with self.assertRaises(ValueError):
+                round2_m1.common_rate([2, value])
+
+    def test_only_use_rss_samples_in_request_window(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            result = {"inference_window": {"start_unix_seconds": 100, "end_unix_seconds": 160},
+                      "rss": [{"unix": 99, "rss_kib": 500}, {"unix": 100, "rss_kib": 11},
+                              {"unix": 159, "rss_kib": 20}, {"unix": 160, "rss_kib": 300}],
+                      "minutes": [{"offered": 10, "errors": 1}]}
+            (directory/"result.json").write_text(json.dumps(result))
+            self.assertEqual(round2_m1.summarize(directory)["rss_peak_kib"], 20)
+
+    def test_resume_rejects_changed_offered_rate(self):
+        self.assertTrue(hasattr(round2_m1, "freeze_rate"))
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            group = Path(tmp)
+            self.assertEqual(round2_m1.freeze_rate(group, [4, 5]), 3.2)
+            self.assertEqual(round2_m1.freeze_rate(group, [4, 5]), 3.2)
+            with self.assertRaises(ValueError):
+                round2_m1.freeze_rate(group, [3, 5])
