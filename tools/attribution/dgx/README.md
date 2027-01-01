@@ -101,11 +101,21 @@ run python3 -m tools.attribution.dgx.public_data "$OUT" /ws/output/round3.tar.gz
 
 `summary` 將 Python 的 `interpreter` 和 Rust 的 `process` 統一列為 `runtime`，保留獨立的 `harness`。`load_ms` 從啟動算到建立 session 前，`trim_ms` 從 session 完成算到 `ready`，包含這段期間的驗證等工作。比較兩端的中位數只採用同輪配對完整的資料。公開封存包含上述診斷檔。
 
-要分辨 multipart 解析對 HTTP 延遲的影響，請在彙整與封存前執行下列指令。固定 N=1，在 CUDA、TensorRT 各用 1／2 個 worker 跑 3 輪開、閉迴路。`split` 只比 `optimized` 多開 `--split-multipart`，依行首邊界切割影像，並以 Rust 作為對照。到達率另行試跑。
+### HTTP 回應與核心配置
+
+在彙整與封存前依序執行。只用測試集首例與第一個參考，N=2 時重複該參考。
 
 ```sh
+run python3 -m tools.attribution.dgx.http_runner "$OUT" /ws/models "$BIN" /ws/data/testset --verify
 run python3 -m tools.attribution.dgx.http_runner "$OUT" /ws/models "$BIN" /ws/data/testset --parser
+run python3 -m tools.attribution.dgx.http_runner "$OUT" /ws/models "$BIN" /ws/data/testset --cores
 ```
+
+- `--verify` 不計時。在 CUDA、TensorRT 的 N=1／2 下，`baseline`、`optimized`、`split`、`rust` 各送兩次，逐像素比對同組首次 `baseline` 回應。公開的 `http-verify.json` 記錄狀態、形狀、類別、遮罩長度、0／1 位元組的 SHA-256、真值比例與差異像素數，不含原文。回應錯誤、遮罩全真或全假、結果不一致時，寫完報告後以非零狀態結束。
+- `--parser` 固定 N=1，在 CUDA、TensorRT 各用 1／2 個 worker 比較 `optimized`、`split` 與 Rust。`split` 只多開 `--split-multipart`，依行首邊界切割影像。
+- `--cores` 固定 TensorRT、N=1、2 個 worker。客戶端固定用兩個小核，`split` 與 Rust 服務分別綁定 10 大核加 8 小核（`mixed`）或只用 10 大核（`big`）。固定並行數為 2，固定到達率取四組中最慢試跑吞吐量的 80%。
+
+兩個計時對照各輪替跑 3 輪開、閉迴路，分開試跑，服務都設 `MALLOC_MMAP_MAX_=0`、`MALLOC_TRIM_THRESHOLD_=1073741824`。跨服務差異也受並行模型、執行緒排程與 JSON 編碼影響，無法單獨歸因於語言。
 
 ## 測試
 
