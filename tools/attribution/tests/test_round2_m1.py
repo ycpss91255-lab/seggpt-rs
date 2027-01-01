@@ -103,3 +103,68 @@ class HttpMatrixTest(unittest.TestCase):
                     self.assertEqual(call.args[0].parallel, 3)
                     self.assertEqual(call.kwargs["rate"], expected)
                     self.assertEqual(call.kwargs["duration"], 60)
+
+    def test_multi_worker_variants_match_pilots_and_use_distinct_ports(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from tools.attribution import round2_m6
+        args = ["--data", ".", "--models", ".", "--contexts", ".", "--output", ".", "--workers", "2"]
+        try:
+            parsed = round2_m1.parse_args(args)
+        except SystemExit as error:
+            self.fail(f"缺少 worker 參數 {error}")
+        steps = round2_m1.plan([3], parsed.workers)
+        self.assertIn("w2", str(round2_m1.group_path(parsed, steps[0])))
+        with patch.object(round2_m6.desktop, "HOST", "jetson"):
+            for step in steps[:2]:
+                self.assertEqual(step.workers, 2)
+                names = set()
+                for i in range(2):
+                    cmd = round2_m6.service(step, Path("model.onnx"), "0-3", index=i)
+                    self.assertEqual(cmd[cmd.index("--network") + 1], "host")
+                    self.assertIn(f"SEGGPT_HTTP_BIND=127.0.0.1:{8888+i}", cmd)
+                    names.add(cmd[cmd.index("--name") + 1])
+                    if step.language == "python":
+                        self.assertIn("SEGGPT_WORKSPACE=/ws", cmd)
+                self.assertEqual(len(names), 2)
+                driver = round2_m6.driver(step, Path("body"), "4-5", [])
+                self.assertEqual(driver[driver.index("--network") + 1], "host")
+
+    def test_workers_reject_invalid_counts(self):
+        from unittest.mock import patch
+        import io
+        self.assertTrue(hasattr(round2_m1.Run, "workers"))
+        for count in ("0", "-1", "65536"):
+            with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                round2_m1.parse_args(["--data", ".", "--models", ".", "--contexts", ".", "--output", ".",
+                                      "--workers", count])
+
+    def test_pilot_and_measured_services_share_worker_count(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from tools.attribution import round2_m6
+        calls = []
+        def fake_run(step, model, data, target, *, rate, duration):
+            calls.append((step.workers, rate, duration))
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "result.json").write_text(json.dumps({"minutes": [{"completed_per_second": 2}]}))
+        with TemporaryDirectory() as tmp, patch.object(round2_m6, "run_one", side_effect=fake_run), \
+                patch.object(round2_m6, "request", return_value=b"x"), \
+                patch.object(round2_m1, "summarize", return_value={}), \
+                patch("sys.argv", ["m1", "--data", ".", "--models", ".", "--contexts", ".",
+                                   "--output", tmp, "--parallel", "2", "--workers", "3"]):
+            round2_m1.main()
+        self.assertEqual(calls.count((3, 6, 10)), 8)
+        self.assertEqual(calls.count((3, 1.6, 60)), 24)
+
+    def test_host_port_conflict_stops_before_service_start(self):
+        from unittest.mock import patch
+        from tools.attribution import round2_m6
+        self.assertTrue(hasattr(round2_m6, "check_ports"))
+        with patch("socket.socket") as socket:
+            bind = socket.return_value.__enter__.return_value.bind
+            bind.side_effect = [None, OSError("occupied")]
+            with self.assertRaises(OSError):
+                round2_m6.check_ports(2)
+            self.assertEqual([call.args[0][1] for call in bind.call_args_list], [8888, 8889])

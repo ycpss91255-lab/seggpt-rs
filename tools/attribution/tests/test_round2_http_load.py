@@ -52,3 +52,29 @@ class LoadTest(unittest.TestCase):
             with patch.object(round2_http_load, "urlopen"), self.assertRaises(ValueError):
                 round2_http_load.run("http://test/infer", b"x", rate=1, duration=1, parallel=parallel,
                                      timeout=timeout)
+
+    def test_driver_distributes_dispatched_requests_round_robin(self):
+        from unittest.mock import patch, MagicMock
+        clock = [0]
+        urls = ["http://test-a/infer", "http://test-b/infer"]
+        def send(payload, timeout):
+            clock[0] += 0.25
+            response = MagicMock()
+            response.__enter__.return_value.status = 200
+            return response
+        with patch.object(round2_http_load, "monotonic", lambda: clock[0]), \
+                patch.object(round2_http_load, "urlopen", side_effect=send) as transport:
+            try:
+                rows = round2_http_load.run(urls, b"x", rate=None, duration=1, parallel=1, timeout=1)
+            except ValueError as error:
+                self.fail(f"不接受多個 worker {error}")
+        self.assertEqual([call.args[0].full_url for call in transport.call_args_list], urls * 2)
+        self.assertEqual([row["worker"] for row in rows], [0, 1, 0, 1])
+
+    def test_readiness_checks_every_worker(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(round2_http_load, "wait_ready"))
+        with patch.object(round2_http_load, "urlopen") as request:
+            round2_http_load.wait_ready(["http://test-a/infer", "http://test-b/infer"])
+            self.assertEqual([call.args[0] for call in request.call_args_list],
+                             ["http://test-a/healthz", "http://test-b/healthz"])

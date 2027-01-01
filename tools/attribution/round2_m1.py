@@ -10,12 +10,14 @@ from tools.attribution import desktop, desktop_report, round2_m6
 
 @dataclass(frozen=True)
 class Run(round2_m6.Run):
+    host_network = True
+
     @property
     def setting(self):
-        return self.ep, self.n, self.parallel
+        return self.ep, self.n, self.parallel, self.workers
 
 
-def plan(parallels=(1, 2, 4, 8)):
+def plan(parallels=(1, 2, 4, 8), workers=1):
     settings = [(ep, n, parallel)
                 for ep in ("cuda", "tensorrt-context")
                 for n in (1, 2)
@@ -27,7 +29,7 @@ def plan(parallels=(1, 2, 4, 8)):
         for index in indices:
             ep, n, parallel = settings[index]
             languages = ("python", "rust") if (repeat + index) % 2 else ("rust", "python")
-            result.extend(Run(language, ep, n, parallel, repeat) for language in languages)
+            result.extend(Run(language, ep, n, parallel, repeat, workers) for language in languages)
     return result
 
 
@@ -72,9 +74,12 @@ def parse_args(argv=None):
     for name in ("data", "models", "contexts", "output"):
         parser.add_argument(f"--{name}", required=True, type=lambda path: Path(path).resolve())
     parser.add_argument("--mode", choices=("fixed-rate", "fixed-concurrency"), default="fixed-rate")
+    parser.add_argument("--workers", type=int, default=1, help="獨立 HTTP 服務程序數，每程序一個 session")
     parser.add_argument("--parallel", type=int, nargs="+", default=[1, 2, 4, 8])
     parser.add_argument("--rate", type=float, help="每秒到達數，省略時由兩端 pilot 決定共同速率")
     args = parser.parse_args(argv)
+    if not 1 <= args.workers <= 65536 - round2_m6.BASE_PORT:
+        parser.error("--workers 須為正整數且連接埠不得超過 65535")
     if min(args.parallel) <= 0 or len(set(args.parallel)) != len(args.parallel):
         parser.error("--parallel 需要不重複的正整數")
     if args.rate is not None and (args.mode != "fixed-rate" or not math.isfinite(args.rate) or args.rate <= 0):
@@ -84,7 +89,7 @@ def parse_args(argv=None):
 
 def group_path(args, step):
     setting = args.mode if args.rate is None else f"fixed-rate-{args.rate}"
-    return args.output / setting / f"{step.ep}-n{step.n}-p{step.parallel}"
+    return args.output / setting / f"{step.ep}-n{step.n}-p{step.parallel}-w{step.workers}"
 
 
 def main():
@@ -94,15 +99,15 @@ def main():
         return (args.contexts if ep == "tensorrt-context" else args.models) / f"seggpt_n{n}.onnx"
 
     rates = {}
-    for step in plan(args.parallel):
-        ep, n, parallel = step.setting
+    for step in plan(args.parallel, args.workers):
+        ep, n, parallel, workers = step.setting
         group = group_path(args, step)
         if args.mode == "fixed-concurrency" or args.rate is not None:
             rates[step.setting] = args.rate
         elif step.setting not in rates:
             completion = []
             for language in ("python", "rust"):
-                pilot = Run(language, ep, n, parallel, 0)
+                pilot = Run(language, ep, n, parallel, 0, workers)
                 directory = group / "pilot" / language
                 round2_m6.run_one(pilot, model(ep, n), round2_m6.request(args.data, n),
                                   directory, rate=6, duration=10)

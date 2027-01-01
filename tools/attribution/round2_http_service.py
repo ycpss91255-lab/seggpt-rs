@@ -4,6 +4,7 @@ from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
@@ -76,7 +77,8 @@ def main():
             except (KeyError, TypeError, ValueError):
                 self.respond(400, {"error": "invalid benchmark request"})
 
-    ThreadingHTTPServer(("0.0.0.0", 8888), Handler).serve_forever()
+    host, port = os.environ.get("SEGGPT_HTTP_BIND", "0.0.0.0:8888").rsplit(":", 1)
+    ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """以固定到達率或固定併發數產生 HTTP 負載。"""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 import json
 import math
 from pathlib import Path
@@ -43,17 +44,22 @@ def run(url, body, *, rate, duration, parallel, timeout):
     if ((rate is not None and (not math.isfinite(rate) or rate <= 0))
             or not math.isfinite(timeout) or min(duration, parallel, timeout) <= 0):
         raise ValueError("rate, duration, parallelism and timeout must be positive")
+    urls = [url] if isinstance(url, str) else list(url)
+    if not urls:
+        raise ValueError("至少需要一個 HTTP worker")
+    sequence = count()
     rows = []
     pending = set()
 
     def send(second):
-        payload = Request(url, data=body, headers={"Content-Type": CONTENT_TYPE})
+        index = next(sequence) % len(urls)
+        payload = Request(urls[index], data=body, headers={"Content-Type": CONTENT_TYPE})
         sent = monotonic()
         if second is None:
             second = sent - start
             if second >= duration:
                 return None
-        row = {"second": second, "dispatch_second": sent - start}
+        row = {"second": second, "dispatch_second": sent - start, "worker": index}
         try:
             with urlopen(payload, timeout=timeout) as response:
                 response.read()
@@ -95,9 +101,22 @@ def run(url, body, *, rate, duration, parallel, timeout):
     return sorted(rows, key=lambda row: row["second"])
 
 
+def wait_ready(urls):
+    deadline = monotonic() + 150
+    for url in urls:
+        while monotonic() < deadline:
+            try:
+                with urlopen(url.rsplit("/", 1)[0] + "/healthz", timeout=1):
+                    break
+            except OSError:
+                sleep(0.5)
+        else:
+            raise TimeoutError("HTTP worker 未就緒")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url", default="http://127.0.0.1:8888/infer")
+    parser.add_argument("--url", action="append")
     parser.add_argument("--body", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--rate", type=float)
@@ -108,7 +127,7 @@ def main():
     args = parser.parse_args()
     from time import time
     started = time()
-    rows = run(args.url, args.body.read_bytes(), rate=args.rate, duration=args.duration,
+    rows = run(args.url or ["http://127.0.0.1:8888/infer"], args.body.read_bytes(), rate=args.rate, duration=args.duration,
                parallel=args.parallel, timeout=args.timeout)
     print(json.dumps({"started_unix": started, "duration_seconds": args.duration,
                       "samples": rows, "minutes": summarize(rows, args.duration)}))

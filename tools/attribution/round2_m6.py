@@ -1,9 +1,11 @@
 """Run sustained paired HTTP load and preserve request, RSS and GPU samples."""
 import argparse
+from contextlib import ExitStack, contextmanager
 import csv
 from dataclasses import dataclass
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 from statistics import median
@@ -12,6 +14,7 @@ from time import monotonic, sleep, time
 
 from tools.attribution import desktop, desktop_report, jetson_host, round2_http_load
 
+BASE_PORT = 8888
 PYTHON_IMAGE = "seggpt-i31-desktop:python"
 RUST_IMAGE = "seggpt-local-i31:rust"
 
@@ -23,6 +26,8 @@ class Run:
     n: int
     parallel: int
     repeat: int
+    workers: int = 1
+    host_network = False
 
     @property
     def name(self):
@@ -42,8 +47,16 @@ def split_cpus(cpus):
     return ",".join(map(str, ordered[:-2])), ",".join(map(str, ordered[-2:]))
 
 
-def service(step, model, cpus):
-    args = desktop.container(step.name)
+def service(step, model, cpus, index=0):
+    name = step.name if index == 0 else f"{step.name}-w{index}"
+    args = desktop.container(name)
+    if desktop.HOST == "jetson" and step.host_network:
+        args[args.index("--network") + 1] = "host"
+    elif index:
+        args[args.index("--network") + 1] = f"container:{step.name}"
+    args[2:2] = ["-e", f"SEGGPT_HTTP_BIND=127.0.0.1:{BASE_PORT + index}"]
+    if step.language == "python":
+        args[2:2] = ["-e", "SEGGPT_WORKSPACE=/ws"]
     args[args.index("--label") + 1] = "seggpt.local=i31"
     args[2:2] = ["--cpuset-cpus", cpus, "-e", "SEGGPT_MEMORY_EXPERIMENT=trim"]
     models = "/models"
@@ -90,7 +103,7 @@ def jetson_service(step, model, models):
 def driver(step, body_path, cpus, flags):
     if desktop.HOST == "jetson":
         return ["docker", "run", "--rm", "--name", step.name + "-driver",
-                "--label", "seggpt.local=i31", "--network", f"container:{step.name}",
+                "--label", "seggpt.local=i31", "--network", "host" if step.host_network else f"container:{step.name}",
                 "--cpuset-cpus", cpus, "-v", f"{desktop.ROOT}:/round2:ro",
                 "-v", f"{body_path}:/body:ro", "-e", "PYTHONPATH=/round2",
                 "--entrypoint", "nice", jetson_host.IMAGE, "-n", "10", "python3", "-m",
@@ -103,10 +116,10 @@ def driver(step, body_path, cpus, flags):
             "tools.attribution.round2_http_load", "--body", "/body", *flags]
 
 
-def start_pid(step, child):
+def start_pid(name, child):
     end = monotonic() + 120
     while child.poll() is None and monotonic() < end:
-        result = subprocess.run(["docker", "inspect", "--format", "{{.State.Pid}}", step.name],
+        result = subprocess.run(["docker", "inspect", "--format", "{{.State.Pid}}", name],
                                 capture_output=True, text=True, timeout=10)
         if result.returncode == 0 and result.stdout.strip().isdigit() and int(result.stdout) > 0:
             return int(result.stdout)
@@ -157,41 +170,70 @@ def load_flags(rate, duration, parallel):
     return [*mode, "--duration", str(duration), "--parallel", str(parallel)]
 
 
+def check_ports(workers):
+    # 使用 host 網路時先排除既有服務，避免把別人的 healthz 回應當成已就緒。
+    for index in range(workers):
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(("127.0.0.1", BASE_PORT + index))
+
+
+@contextmanager
+def service_pool(step, model, cpus, target, duration):
+    # 每個容器各載入一個 session。先登記清理，再查詢 PID，啟動中斷也會逐一回收。
+    if desktop.HOST == "jetson" and step.host_network:
+        check_ports(step.workers)
+    with ExitStack() as stack:
+        processes = []
+        for index in range(step.workers):
+            args = service(step, model, cpus, index)
+            cmd, stop = stack.enter_context(desktop.watched(args, seconds=duration + 300))
+            log = target / ("service.log" if not index else f"service-{index}.log")
+            stream = stack.enter_context(log.open("w"))
+            child = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT)
+            stack.callback(child.wait, timeout=15)
+            stack.callback(stop)
+            pid = start_pid(cmd[cmd.index("--name") + 1], child)
+            processes.append((pid, child))
+        yield processes
+
+
+def worker_rss(pids, root=Path("/proc")):
+    values = []
+    for pid in pids:
+        lines = (root / str(pid) / "status").read_text().splitlines()
+        values.append(next(int(line.split()[1]) for line in lines if line.startswith("VmRSS:")))
+    return {"unix": time(), "rss_kib": sum(values), "workers_kib": values}
+
+
 def load_service(step, model, body, target, rate, duration):
     result_path = target / "result.json"
     target.mkdir(parents=True, exist_ok=True)
     body_path = target / "request.bin"
     body_path.write_bytes(body)
     service_cpus, driver_cpus = split_cpus(os.sched_getaffinity(0))
-    with (desktop.watched(service(step, model, service_cpus), seconds=duration + 300) as (cmd, stop_service),
-          (target / "service.log").open("w") as service_log):
-        child = subprocess.Popen(cmd,
-                                 stdout=service_log, stderr=subprocess.STDOUT)
+    with service_pool(step, model, service_cpus, target, duration) as processes:
+        pids = [pid for pid, _ in processes]
+        urls = [f"http://127.0.0.1:{BASE_PORT + i}/infer" for i in range(step.workers)]
         stop = Event()
         sampler = None
         rss = []
-        started = False
         try:
-            pid = start_pid(step, child)
-            started = True
-            readiness = (
-                "import time, urllib.request; "
-                "u='http://127.0.0.1:8888/healthz'; "
-                "exec('for _ in range(300):\\n try:\\n  urllib.request.urlopen(u,timeout=1).close(); break"
-                "\\n except OSError: time.sleep(.5)\\nelse: raise SystemExit(1)')"
-            )
+            readiness = "import sys; from tools.attribution.round2_http_load import wait_ready; wait_ready(sys.argv[1:])"
             readiness_args = driver(step, body_path, driver_cpus, [])
-            readiness_args[readiness_args.index("-m"):] = ["-c", readiness]
+            readiness_args[readiness_args.index("-m"):] = ["-c", readiness, *urls]
             with desktop.watched(readiness_args, seconds=duration + 270) as (ready, _):
                 subprocess.run(ready, check=True, timeout=180)
+            if any(child.poll() is not None for _, child in processes):
+                raise RuntimeError("HTTP worker 在就緒前退出")
             flags = load_flags(rate, duration, step.parallel)
+            for url in urls:
+                flags.extend(["--url", url])
 
             def sample():
                 while not stop.is_set():
                     try:
-                        lines = Path(f"/proc/{pid}/status").read_text().splitlines()
-                        value = next(int(line.split()[1]) for line in lines if line.startswith("VmRSS:"))
-                        rss.append({"unix": time(), "rss_kib": value})
+                        rss.append(worker_rss(pids))
                     except (OSError, StopIteration):
                         pass
                     stop.wait(0.5)
@@ -202,8 +244,12 @@ def load_service(step, model, body, target, rate, duration):
                 with desktop.watched(driver(step, body_path, driver_cpus, flags),
                                      seconds=duration + 90, duration=duration) as (load, _):
                     data = subprocess.check_output(load, text=True, timeout=duration + 60)
+            if any(child.poll() is not None for _, child in processes):
+                raise RuntimeError("HTTP worker 在量測中退出")
             result = json.loads(data)
-            result.update(rate=rate, service_cpus=service_cpus, driver_cpus=driver_cpus, rss=rss)
+            result.update(rate=rate, workers=step.workers, parallel=step.parallel,
+                          mode="fixed-concurrency" if rate is None else "fixed-rate",
+                          service_cpus=service_cpus, driver_cpus=driver_cpus, rss=rss)
             loaded_duration = result["duration_seconds"]
             start = result["started_unix"]
             points = (jetson_host.gpu_points(target) if desktop.HOST == "jetson"
@@ -221,9 +267,6 @@ def load_service(step, model, body, target, rate, duration):
             stop.set()
             if sampler:
                 sampler.join()
-            if started or child.poll() is None:
-                stop_service()
-            child.wait(timeout=15)
 
 
 def request(data, n):
