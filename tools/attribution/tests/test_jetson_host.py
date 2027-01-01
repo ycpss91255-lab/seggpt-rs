@@ -57,6 +57,8 @@ class JetsonHostTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 desktop.command(desktop.Run("rust", "cuda", 1, 0), root, root, root, root)
         self.assertIn("/work/seggpt_rs:/usr/local/bin/seggpt_rs:ro", args)
+        # EPContext 與 engine 是指向 /ws/cache 的絕對 symlink。
+        self.assertIn(f"{jetson_host.WORKSPACE}/cache:/ws/cache:ro", args)
         self.assertIn("NVIDIA_TF32_OVERRIDE=0", args)
         tail = args[args.index(jetson_host.IMAGE) + 1:]
         self.assertEqual(tail[0], "seggpt_rs")

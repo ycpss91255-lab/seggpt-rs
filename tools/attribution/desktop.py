@@ -84,7 +84,9 @@ def jetson_command(step, data, models, contexts, output, *, nice, timed, rust_bi
     model_dir = "/models"
     if step.ep == "tensorrt-context":
         model_dir = "/contexts"
-        args.extend(["-v", f"{contexts}:/contexts:ro", "-w", model_dir, "-e", "NVIDIA_TF32_OVERRIDE=0"])
+        args.extend(["-v", f"{contexts}:/contexts:ro", "-w", model_dir, "-e", "NVIDIA_TF32_OVERRIDE=0",
+                     # EPContext 與 engine 是指向 /ws/cache 的絕對 symlink。
+                     "-v", f"{jetson_host.WORKSPACE}/cache:/ws/cache:ro"])
     else:
         args.extend(["-v", f"{models}:/models:ro"])
     if step.round:
