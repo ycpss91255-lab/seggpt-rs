@@ -46,6 +46,20 @@ def post(url, body, timeout):
     return status
 
 
+def post_response(url, body, timeout):
+    """驗證專用，保留完整回應並處理分塊傳輸。"""
+    from http.client import HTTPConnection
+
+    target = urlsplit(url)
+    connection = HTTPConnection(target.hostname, target.port, timeout=timeout)
+    try:
+        connection.request("POST", target.path, body, {"Content-Type": CONTENT_TYPE})
+        response = connection.getresponse()
+        return response.status, response.read()
+    finally:
+        connection.close()
+
+
 def summarize(rows, duration):
     from rust.jetson.deployment_summary import percentile
 

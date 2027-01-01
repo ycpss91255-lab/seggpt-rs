@@ -150,6 +150,12 @@ class AdmissionTests(unittest.TestCase):
                 reply = b""
         self.assertIn(b" 429 ", reply)
 
+    def test_untimed_post_returns_status_and_body(self):
+        url = self.serve(http_service.server(0, 1, lambda *_: b'{"mask":[true]}'))
+        body = http_load.multipart(b"t", [b"r"], [b"m"])
+        self.assertEqual(http_load.post_response(url, body, 2), (200, b'{"mask":[true]}'))
+        self.assertEqual(http_load.post_response(url, b"", 2)[0], 400)
+
     def test_python_service_sends_encoded_bodies_unchanged(self):
         url = self.serve(http_service.server(0, 1, lambda *_: b'{"mask":[true]}'))
         from urllib.request import Request, urlopen

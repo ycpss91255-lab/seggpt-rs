@@ -100,12 +100,86 @@ def drive(body, client_cpus, rate, parallel, duration, addresses):
     return json.loads(output)
 
 
+def response_metrics(status, body, reference, first):
+    import hashlib
+    from math import prod
+
+    row = dict(status=status, ok=False, shape=None, class_id=None, mask_length=None,
+               mask_sha256=None, true_fraction=None, different_pixels=None)
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeError):
+        return row, reference
+    if not isinstance(data, dict):
+        return row, reference
+    shape, classes, mask = (data.get(key) for key in ("shape", "class_id", "mask"))
+    if isinstance(shape, list) and len(shape) == 3 and all(type(x) is int and x > 0 for x in shape):
+        row["shape"] = shape
+    if isinstance(classes, list) and all(type(x) is int for x in classes):
+        row["class_id"] = classes
+    if not isinstance(mask, list) or not all(type(x) is bool for x in mask):
+        return row, reference
+    pixels = bytes(mask)
+    ones = pixels.count(1)
+    row.update(mask_length=len(pixels), mask_sha256=hashlib.sha256(pixels).hexdigest(),
+               true_fraction=ones / len(pixels) if pixels else None)
+    valid = (status == 200 and row["shape"] and prod(shape) == len(pixels) and shape[0] == 1
+             and row["class_id"] == [0] and 0 < ones < len(pixels)
+             and "inference_latency_ms" in data and "gpu_mem_mb" in data)
+    if first and valid:
+        reference = (shape, classes, pixels)
+    if reference is not None:
+        expected_shape, expected_classes, expected = reference
+        row["different_pixels"] = (sum(a != b for a, b in zip(expected, pixels))
+                                   + abs(len(expected) - len(pixels)))
+        row["ok"] = bool(valid and shape == expected_shape and classes == expected_classes
+                         and row["different_pixels"] == 0)
+    return row, reference
+
+
+def verify(args, cpus):
+    from http.client import HTTPException
+
+    rows = []
+    for ep in ("cuda", "tensorrt"):
+        for n in (1, 2):
+            body = request(args.data, n)
+            reference = None
+            for variant in ("baseline", "optimized", "split", "rust"):
+                (command, address), = fleet(ep, n, variant, 1, args.models, args.binaries)
+                child = subprocess.Popen(["taskset", "-c", cpus, *command],
+                                         env={**os.environ, "SEGGPT_HTTP_BIND": address})
+                try:
+                    try:
+                        wait_ready(child, address)
+                        ready = True
+                    except RuntimeError:
+                        ready = False
+                    for attempt in (1, 2):
+                        status, payload = None, b""
+                        if ready:
+                            try:
+                                status, payload = http_load.post_response(f"http://{address}/infer", body, 120)
+                            except (OSError, HTTPException):
+                                pass
+                        metrics, reference = response_metrics(status, payload, reference,
+                                                              variant == "baseline" and attempt == 1)
+                        rows.append(dict(ep=ep, n=n, variant=variant, attempt=attempt, **metrics))
+                finally:
+                    child.kill()
+                    child.wait()
+    (args.output / "http-verify.json").write_text(json.dumps(rows, indent=1) + "\n")
+    if not all(row["ok"] for row in rows):
+        raise SystemExit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("output", "models", "binaries", "data"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--duration", type=int, default=60)
     plans = parser.add_mutually_exclusive_group()
+    plans.add_argument("--verify", action="store_true", help="只檢查完整回應與遮罩一致性")
     plans.add_argument("--parser", action="store_true", help="比較 multipart 解析器與 Rust 服務")
     plans.add_argument("--workers", action="store_true", help="改跑 2／4 個 worker 程序的三版本對照")
     args = parser.parse_args()
@@ -116,6 +190,8 @@ def main():
     small = sorted(set(range(os.cpu_count())) - cores)[:2]
     client_cpus = ",".join(map(str, small))
     service_cpus = ",".join(str(core) for core in range(os.cpu_count()) if core not in small)
+    if args.verify:
+        return verify(args, service_cpus)
     rates_path = args.output / "http-rates.json"
     rates = json.loads(rates_path.read_text()) if rates_path.is_file() else {}
 
