@@ -12,15 +12,25 @@ def engine(directory):
     return candidates[0]
 
 
+def workspace_limit(text):
+    """--workspace-gib：正整數為上限（GiB），0 表示不設上限、交給 TensorRT。"""
+    value = int(text)
+    if value < 0:
+        raise ValueError("--workspace-gib 不可為負數")
+    return value or None
+
+
 def build_provider(directory, *, level, workspace_gib):
-    return "TensorrtExecutionProvider", {
+    options = {
         "trt_fp16_enable": "False",
         "trt_builder_optimization_level": str(level),
-        "trt_max_workspace_size": str(workspace_gib * 1024**3),
         "trt_detailed_build_log": "True",
         "trt_engine_cache_enable": "True",
         "trt_engine_cache_path": str(directory),
     }
+    if workspace_gib is not None:
+        options["trt_max_workspace_size"] = str(workspace_gib * 1024**3)
+    return "TensorrtExecutionProvider", options
 
 
 def build(model, directory, *, level, workspace_gib):
@@ -65,10 +75,9 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--build", type=Path)
     parser.add_argument("--builder-level", type=int, choices=range(6), default=0)
-    parser.add_argument("--workspace-gib", type=int, default=2)
+    parser.add_argument("--workspace-gib", type=workspace_limit, default=2,
+                        help="workspace 上限（GiB）；0 表示不設上限")
     args = parser.parse_args()
-    if args.workspace_gib < 1:
-        parser.error("--workspace-gib 必須為正整數")
     if args.build:
         build(args.build, args.engine_dir, level=args.builder_level, workspace_gib=args.workspace_gib)
     wrap(args.n, engine(args.engine_dir), args.output)
