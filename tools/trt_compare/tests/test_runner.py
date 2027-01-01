@@ -1,0 +1,101 @@
+import fcntl
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+
+from tools.trt_compare import runner
+
+
+FAKE_DOCKER = """#!/usr/bin/env python3
+import json, pathlib, sys
+argv = sys.argv[1:]
+here = pathlib.Path(__file__).parent
+with open(here / "calls.jsonl", "a") as calls:
+    calls.write(json.dumps({"argv": argv, "owner": (here / "measure.owner").read_text()}) + "\\n")
+print("Engine built in 1.5 sec.")
+if any("seggpt_n8" in arg for arg in argv):
+    print("Could not find any implementation for node Conv", file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+class RunnerTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        docker = self.root / "docker"
+        docker.write_text(FAKE_DOCKER)
+        docker.chmod(0o755)
+        self.config = runner.Config(
+            onnx=self.root / "onnx", engine=self.root / "engine", raw=self.root / "raw",
+            lock=self.root / "measure.lock", owner=self.root / "measure.owner",
+            docker=str(docker), settle_seconds=0.1,
+            telemetry=["sh", "-c", "while echo RAM 1/2MB; do sleep 0.05; done"])
+        for path in (self.config.onnx, self.config.engine):
+            path.mkdir()
+
+    def calls(self):
+        path = self.root / "calls.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def result(self, name):
+        return json.loads((self.config.raw / name / "result.json").read_text())
+
+    def test_round_keeps_failed_build_log_and_continues(self):
+        runner.run_round(self.config, [("build", 8, 1, "trt10"), ("build", 1, 1, "trt11")], 60)
+        failed = self.result("build-n8-r1-trt10")
+        self.assertEqual((failed["status"], failed["exit_code"]), ("failed", 1))
+        log = (self.config.raw / "build-n8-r1-trt10" / "trtexec.log").read_text()
+        self.assertRegex(log, r"(?m)^\d+\.\d+\tCould not find any implementation for node Conv$")
+        self.assertEqual(self.result("build-n1-r1-trt11")["status"], "complete")
+
+    def test_each_cell_records_environment_and_telemetry(self):
+        runner.run_round(self.config, [("build", 1, 1, "trt10")], 60)
+        result = self.result("build-n1-r1-trt10")
+        self.assertLess(result["started"], result["finished"])
+        for moment in ("before", "after"):
+            self.assertLessEqual({"nvpmodel", "governors", "load", "meminfo_kib"},
+                                 set(result[moment]))
+        path = self.config.raw / "build-n1-r1-trt10" / "signals.jsonl"
+        samples = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertTrue(samples)
+        self.assertLessEqual({"time", "tegrastats", "gpu_hz", "cooling", "mem_available_kib"},
+                             set(samples[0]))
+
+    def test_completed_cell_is_not_repeated(self):
+        for _ in range(2):
+            runner.run_round(self.config, [("build", 1, 1, "trt10")], 60)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_owner_names_the_issue_while_running_and_is_removed_afterwards(self):
+        runner.run_round(self.config, [("build", 1, 1, "trt10")], 60)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertRegex(self.calls()[0]["owner"], r"issue=47 start=\S+ expected_end=\S+")
+        self.assertFalse(self.config.owner.exists())
+
+    def test_round_waits_for_the_shared_lock(self):
+        with self.config.lock.open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.config.owner.write_text("issue=46")
+            pid = os.fork()
+            if not pid:
+                try:
+                    runner.run_round(self.config, [("build", 1, 1, "trt10")], 60)
+                finally:
+                    os._exit(0)
+            time.sleep(0.4)
+            self.assertEqual(self.calls(), [])
+            self.assertEqual(self.config.owner.read_text(), "issue=46")
+            fcntl.flock(other, fcntl.LOCK_UN)
+        os.waitpid(pid, 0)
+        self.assertEqual(len(self.calls()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
