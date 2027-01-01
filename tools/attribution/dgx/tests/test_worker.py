@@ -73,8 +73,14 @@ class WorkerVariantTest(unittest.TestCase):
         import os
         import subprocess
 
-        modules = subprocess.check_output([sys.executable, "-c",
-            "import sys; from tools.attribution.dgx import worker; print(list(sys.modules))"],
-            env={**os.environ, "I48_LAZY": "1"}, text=True)
-        for name in ("tools.attribution.jetson.protocol", "resource", "statistics"):
-            self.assertNotIn(name, modules)
+        probe = """
+import sys
+before = set(sys.modules)
+from tools.attribution.dgx import worker
+for name in set(sys.modules) - before:
+    print(name)
+"""
+        output = subprocess.check_output([sys.executable, "-c", probe],
+                                         env={**os.environ, "I48_LAZY": "1"}, text=True)
+        modules = set(output.splitlines())
+        self.assertFalse(modules & {"tools.attribution.jetson.protocol", "resource", "statistics"})
