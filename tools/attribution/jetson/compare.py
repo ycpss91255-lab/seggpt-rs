@@ -6,7 +6,7 @@ output/i46-v2，在根目錄產生 compare.json 與 compare.md。
 """
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from functools import lru_cache
 import json
 from math import exp, lgamma, log1p, sqrt
@@ -66,6 +66,7 @@ def welch(control, baseline):
 
 def frequency(directory, cell, language, runs):
     bins = defaultdict(list)
+    post = Counter()
     missing_khz = missing_samples = 0
     for pair, run in runs.items():
         path = directory / "raw" / f"{cell}-{pair}-{language}" / "result.json"
@@ -78,12 +79,15 @@ def frequency(directory, cell, language, runs):
                 or len(samples) != run["inferences"]):
             raise ValueError(f"{cell}-{pair}-{language} 原始紀錄與摘要不符")
         for sample in samples:
+            post[sample.get("post_cpu_khz")] += 1
             khz = sample.get("pre_cpu_khz")
             if khz is None:
                 missing_khz += 1
             else:
                 bins[int(khz)].append(sample["preprocess_ms"])
-    return dict(missing_samples=missing_samples, missing_khz=missing_khz,
+    missing_post = post.pop(None, 0)
+    return dict(post_bins=[dict(khz=int(k), count=v) for k, v in sorted(post.items())],
+                missing_post_khz=missing_post, missing_samples=missing_samples, missing_khz=missing_khz,
                 bins=[dict(khz=k, count=len(v), p50_ms=median(v)) for k, v in sorted(bins.items())])
 
 
@@ -153,18 +157,21 @@ def markdown(report):
                     count = change.get("main_count", change.get("reference_count"))
                     row.extend([f'{change["control_count"]}／{count}', estimate(change)])
                 lines.append("| " + " | ".join(row) + " |")
-    lines.extend(["", "## 逐筆前處理與推論前 CPU 頻率", "",
+    lines.extend(["", "## 逐筆前處理與前處理前後 CPU 頻率", "",
                   "缺頻率與缺原始樣本分列筆數，不納入 p50。", "",
-                  "| 組 | 格 | 語言 | kHz | 筆數 | 前處理 p50（ms） |", "|---|---|---|---:|---:|---:|"])
+                  "| 組 | 格 | 語言 | 取樣點 | kHz | 筆數 | 前處理 p50（ms） |", "|---|---|---|---|---:|---:|---:|"])
     for group, cells in report["frequency"].items():
         for cell, sides in cells.items():
             for lang, data in sides.items():
                 start = f"| {group} | {cell} | {lang} |"
                 for entry in data["bins"]:
-                    lines.append(f'{start} {entry["khz"]} | {entry["count"]} | {entry["p50_ms"]:.4f} |')
-                for key, label in (("missing_samples", "缺原始樣本"), ("missing_khz", "缺頻率")):
+                    lines.append(f'{start} pre_cpu_khz | {entry["khz"]} | {entry["count"]} | {entry["p50_ms"]:.4f} |')
+                for entry in data["post_bins"]:
+                    lines.append(f'{start} post_cpu_khz | {entry["khz"]} | {entry["count"]} | — |')
+                for key, label in (("missing_samples", "缺原始樣本"), ("missing_khz", "pre_cpu_khz"),
+                                   ("missing_post_khz", "post_cpu_khz")):
                     if data[key]:
-                        lines.append(f"{start} {label} | {data[key]} | — |")
+                        lines.append(f"{start} {label} | — | {data[key]} | — |")
     return "\n".join(lines) + "\n"
 
 

@@ -50,7 +50,7 @@ class CompareTest(unittest.TestCase):
                         raw = directory / "raw" / f"cuda-n1-warm-{pair}-{lang}"
                         raw.mkdir(parents=True)
                         events = [{"event": "ready"}] + [
-                            dict(event="sample", pre_cpu_khz=f, preprocess_ms=v)
+                            dict(event="sample", pre_cpu_khz=f, post_cpu_khz=3000, preprocess_ms=v)
                             for f, v in [(1000, value), (2000, 10), (None, 7)]]
                         (raw / "result.json").write_text(json.dumps(dict(events=events)))
                 runs.append(dict(step=["cuda", 1, "warm", 3, "rust"], status="failed"))
@@ -84,6 +84,9 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(bins["python"]["bins"][0], dict(khz=1000, count=3, p50_ms=3))
             self.assertEqual(bins["rust"]["bins"][0], dict(khz=1000, count=2, p50_ms=5))
             self.assertEqual(bins["rust"]["missing_khz"], 2)
+            self.assertEqual(bins["rust"].get("post_bins"), [dict(khz=3000, count=6)])
+            self.assertEqual(bins["python"]["missing_post_khz"], 0)
+            self.assertIn("post_cpu_khz", md)
             self.assertEqual(report["frequency"]["main"]["tensorrt-n8-cold"]["rust"]["missing_samples"], 3)
 
     def test_prewarm_uses_reference(self):
