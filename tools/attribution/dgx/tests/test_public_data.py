@@ -1,8 +1,10 @@
 import io
+import sys
 from pathlib import Path
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from tools.attribution.dgx import public_data
 
@@ -35,3 +37,26 @@ class PublicDataTest(unittest.TestCase):
             (cell / "result.json").write_text("{}")
             with self.assertRaises(ValueError):
                 public_data.archive(Path(root), io.BytesIO(), ["secret-box"])
+
+    def test_startup_uses_selected_archive_root(self):
+        with TemporaryDirectory() as root:
+            (Path(root) / "startup.json").write_text("{}")
+            output = Path(root) / "public.tar.gz"
+            with patch.object(sys, "argv", ["public_data", root, str(output), "--prefix", "round3"]):
+                try:
+                    public_data.main()
+                except SystemExit as error:
+                    self.fail(error)
+            with tarfile.open(output) as data:
+                self.assertEqual(data.getnames(), ["round3/startup.json"])
+
+    def test_residual_identifier_does_not_replace_existing_output(self):
+        with TemporaryDirectory() as root:
+            (Path(root) / "machine.json").write_text("{}")
+            (Path(root) / "stderr.log").write_text("private")
+            output = Path(root) / "public.tar.gz"
+            output.write_bytes(b"original")
+            with patch.object(sys, "argv", ["public_data", root, str(output), "--omit", "private", "--omit", "DGX"]):
+                with self.assertRaises(ValueError):
+                    public_data.main()
+            self.assertEqual(output.read_bytes(), b"original")
