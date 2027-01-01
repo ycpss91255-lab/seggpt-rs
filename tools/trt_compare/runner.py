@@ -12,13 +12,14 @@ import subprocess
 from threading import Thread
 from time import sleep, time
 
-from tools.trt_compare.protocol import IMAGES, arguments, rounds
+from tools.trt_compare.protocol import IMAGES, arguments, engine_name, rounds
 
 
 TIMEOUT_SECONDS = 3600
 # 一組兩格的預估秒數，只用來告知共用者何時結束。
 EXPECTED_SECONDS = {"build": 1800, "diagnose": 1800, "limited": 1800,
-                    "latency": 1200, "sustain": 1400}
+                    "latency": 1200, "sustain": 1400,
+                    "tf32build": 300, "tf32latency": 300}
 
 
 @dataclass
@@ -149,7 +150,7 @@ def run_cell(config, step):
         started = time()
         code = execute(config, name, command, cell / "trtexec.log")
         finished = time()
-    engine = config.engine / f"{version}-n{n}.plan"
+    engine = config.engine / engine_name(step)
     result = {
         "step": step, "image": IMAGES[version], "arguments": args,
         "status": "complete" if code == 0 else "failed", "exit_code": code,

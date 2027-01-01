@@ -26,14 +26,23 @@ def rounds(kind, prompts, repeats):
     ]
 
 
+def engine_name(step):
+    kind, n, _, version = step
+    return f"{version}{'-tf32' if kind.startswith('tf32') else ''}-n{n}.plan"
+
+
 def arguments(step):
     kind, n, _, version = step
-    engine = f"/engine/{version}-n{n}.plan"
+    # TF32 只作為對照，用來確認主要結果確實以 FP32 執行。
+    tf32 = kind.startswith("tf32")
+    kind = kind.removeprefix("tf32")
+    engine = f"/engine/{engine_name(step)}"
     if kind in ("build", "diagnose", "limited"):
         output = ["--verbose"] if kind != "build" else [f"--saveEngine={engine}"]
         if kind == "limited":
             output.append(LIMITED_WORKSPACE)
-        return [f"--onnx=/onnx/seggpt_n{n}.onnx", "--noTF32", "--builderOptimizationLevel=3",
+        return [f"--onnx=/onnx/seggpt_n{n}.onnx", *([] if tf32 else ["--noTF32"]),
+                "--builderOptimizationLevel=3",
                 "--skipInference", *output, *BUILD_FLAGS[version]]
     duration = {"latency": 0, "sustain": 600}[kind]
     return [f"--loadEngine={engine}", "--iterations=100", f"--duration={duration}",

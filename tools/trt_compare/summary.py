@@ -88,7 +88,7 @@ def summarize_cell(directory):
     log = (directory / "trtexec.log").read_text()
     samples = [json.loads(line) for line in (directory / "signals.jsonl").read_text().splitlines()]
     cell = {key: result.get(key) for key in ("status", "exit_code", "engine_bytes", "before", "after")}
-    if kind in ("build", "diagnose", "limited"):
+    if kind in ("build", "diagnose", "limited", "tf32build"):
         cell.update(build_metrics(log))
         window = result["started"], result["finished"], None
         times = []

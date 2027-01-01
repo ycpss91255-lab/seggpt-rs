@@ -63,6 +63,14 @@ class ArgumentsTest(unittest.TestCase):
         self.assertFalse([arg for arg in protocol.arguments(("build", 8, 1, "trt10"))
                           if arg.startswith("--memPoolSize")])
 
+    def test_tf32_control_uses_its_own_engine_and_leaves_tf32_enabled(self):
+        for version in ("trt10", "trt11"):
+            build = protocol.arguments(("tf32build", 1, 1, version))
+            self.assertNotIn("--noTF32", build)
+            self.assertIn(f"--saveEngine=/engine/{version}-tf32-n1.plan", build)
+            self.assertIn(f"--loadEngine=/engine/{version}-tf32-n1.plan",
+                          protocol.arguments(("tf32latency", 1, 1, version)))
+
 
 if __name__ == "__main__":
     unittest.main()
