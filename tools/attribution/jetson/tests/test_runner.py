@@ -27,3 +27,13 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(runner.host_reading("125.12345\tRAM 1/2MB VDD_IN 40000mW/39000mW\n"),
                          {"time": 125.12345, "tegrastats": "RAM 1/2MB VDD_IN 40000mW/39000mW"})
         self.assertIsNone(runner.host_reading("diagnostic without a timestamp\n"))
+
+    def test_selection_filters_ep_n_and_modes_without_reordering_pairs(self):
+        steps = [("cuda", 1, "warm", 1, "python"), ("cuda", 1, "warm", 1, "rust"),
+                 ("cuda", 1, "cold", 1, "python"), ("cuda", 1, "sustain", 1, "rust"),
+                 ("cuda", 8, "warm", 2, "rust"), ("tensorrt", 8, "warm", 2, "python")]
+        self.assertEqual(runner.select(steps), steps)
+        self.assertEqual(runner.select(steps, modes={"warm", "cold"}, ns={1}),
+                         steps[:3])
+        self.assertEqual(runner.select(steps, ep="cuda", ns={1, 8}, modes={"warm"}),
+                         [steps[0], steps[1], steps[4]])

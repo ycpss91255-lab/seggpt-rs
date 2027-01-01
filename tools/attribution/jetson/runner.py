@@ -113,13 +113,20 @@ def execute(step, destination, model, rust):
     return result["status"]
 
 
+def select(steps, ep=None, ns=None, modes=None):
+    return [step for step in steps
+            if (ep is None or step[0] == ep) and (not ns or step[1] in ns)
+            and (not modes or step[2] in modes)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("models", type=Path)
     parser.add_argument("rust", type=Path)
     parser.add_argument("--ep", choices=("cuda", "tensorrt"))
-    parser.add_argument("--n", type=int, choices=(1, 2, 4, 8))
+    parser.add_argument("--n", type=int, choices=(1, 2, 4, 8), action="append")
+    parser.add_argument("--mode", choices=("warm", "cold", "sustain"), action="append")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--clocks", type=Path)
     args = parser.parse_args()
@@ -132,9 +139,7 @@ def main():
     try:
         if args.clocks:
             clocks(args.clocks, "on", args.output / "ack-on.txt")
-        for ep, n, mode, pair, language in steps:
-            if (args.ep and ep != args.ep) or (args.n and n != args.n):
-                continue
+        for ep, n, mode, pair, language in select(steps, args.ep, set(args.n or ()), set(args.mode or ())):
             model = args.models / (f"seggpt_n{n}.onnx" if ep == "cuda" else f"context_n{n}.onnx")
             name = f"{ep}-n{n}-{mode}-{pair}-{language}"
             status = execute((ep, n, mode, pair, language), args.output / name, model, args.rust)
