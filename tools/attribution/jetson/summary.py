@@ -129,7 +129,8 @@ def inference_clocks(samples):
 
 def summarize(result, telemetry):
     if result["status"] != "complete":
-        return {"status": result["status"], "exit_code": result.get("exit_code")}
+        return {"status": result["status"], "exit_code": result.get("exit_code"),
+                **({"smaps": result["smaps"]} if "smaps" in result else {})}
     events = result["events"]
     markers = {row["event"]: row for row in events if row["event"] != "sample"}
     samples = [row for row in events if row["event"] == "sample"]
@@ -155,6 +156,8 @@ def summarize(result, telemetry):
         "ready_info": {key: ready.get(key) for key in ("ort_build_info", "numpy", "opencv", "pillow", "rustc",
                                                         "cv2_threads", "affinity", "controls", "parity")},
     }
+    if "smaps" in result:
+        summary["smaps"] = result["smaps"]
     mode = result["step"][2]
     if mode == "cold":
         summary["first_ms"] = sum(samples[0][phase] for phase in PHASES)
@@ -203,6 +206,12 @@ def paired(runs):
             for metric in metrics:
                 if python.get(metric) is not None and rust.get(metric) is not None:
                     differences[metric].append(rust[metric] - python[metric])
+            for stage in ("idle", "peak"):
+                left = python.get("smaps", {}).get(stage, {})
+                right = rust.get("smaps", {}).get(stage, {})
+                for key in ("rss_kib", "anonymous_kib", "file_kib", "other_kib", "gpu_kib"):
+                    if left.get(key) is not None and right.get(key) is not None:
+                        differences[f"smaps.{stage}.{key}"].append(right[key] - left[key])
             for phase, values in python["latency_ms"].items():
                 for metric, value in values.items():
                     differences[f"{phase}.{metric}"].append(rust["latency_ms"][phase][metric] - value)

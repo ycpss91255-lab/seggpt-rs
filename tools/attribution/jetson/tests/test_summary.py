@@ -89,3 +89,34 @@ class SummaryTest(unittest.TestCase):
             summary.main()
             steps = [row["step"] for row in json.loads(output.call_args.args[0])["runs"]]
             self.assertIn(["cuda", 1, "warm", 8, "rust"], steps)
+
+    def test_smaps_paired_differences_skip_missing_snapshots(self):
+        runs = {}
+        for pair in (1, 2):
+            for language, value in (("python", 90), ("rust", 75)):
+                step = ("cuda", 1, "cold", pair, language)
+                row = {"status": "complete", "latency_ms": {}}
+                if pair == 1 or language == "python":
+                    row["smaps"] = {
+                        phase: {"rss_kib": value, "anonymous_kib": value - 10, "file_kib": 10,
+                                "gpu_kib": value // 3, "other_kib": 0,
+                                "top_files_kib": {"lib.so": 5}, "gpu_mappings_kib": {"/dev/nvmap": 0}}
+                        for phase in ("idle", "peak")}
+                runs[step] = row
+        diffs = summary.paired(runs)["cuda-n1-cold"]
+        self.assertIn("smaps.idle.rss_kib", diffs)
+        for phase in ("idle", "peak"):
+            for metric, delta in (("rss_kib", -15), ("anonymous_kib", -15), ("file_kib", 0),
+                                  ("gpu_kib", -5), ("other_kib", 0)):
+                self.assertEqual(diffs[f"smaps.{phase}.{metric}"], {"count": 1, "mean": delta, "ci95": None})
+
+    def test_smaps_preserves_mapping_detail_separately_from_high_water_mark(self):
+        events = [{"event": "ready", "time": 1, "VmRSS": 200}, {"event": "begin", "time": 2},
+                  {"event": "sample", "time": 3, "preprocess_ms": 1, "session_ms": 2, "postprocess_ms": 3},
+                  {"event": "done", "time": 4, "VmHWM": 900}]
+        detail = {"idle": {"rss_kib": 201}, "peak": {"rss_kib": 750, "gpu_mappings_kib": {"libcuda.so": 5}}}
+        data = {"step": ("cuda", 1, "cold", 1, "rust"), "status": "complete", "started": 0,
+                "events": events, "smaps": detail}
+        row = summary.summarize(data, [])
+        self.assertEqual(row.get("smaps"), detail)
+        self.assertEqual(row["peak_rss_kib"], 900)
