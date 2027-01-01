@@ -16,6 +16,16 @@ from tools.attribution.jetson.protocol import PHASES, latencies
 T95 = (12.706205, 4.302653, 3.182446, 2.776445, 2.570582, 2.446912, 2.364624, 2.306004, 2.262157)
 
 
+VERSIONS = (("rust", "baseline"), ("rust", "optimized"), ("optimized", "baseline"))
+COMPARISONS = {
+    "matrix": (*VERSIONS, ("pre", "baseline"), ("post", "baseline")), "tail": VERSIONS,
+    "core": (("shared", "optimized"), ("rust", "shared"), ("rust", "optimized")),
+    "startup": (("rust", "baseline"), ("pyc", "baseline"), ("tensors-nocv2", "tensors")),
+    "cores": (("python-t10-big", "python-t10-any"), ("rust-t10-big", "rust-t10-any"),
+              ("rust-t10-big", "python-t10-big")),
+}
+
+
 def interval(values):
     if not values:
         return {"count": 0, "mean": None, "ci95": None}
@@ -56,6 +66,15 @@ def metrics(result, gpu, system, big_cores):
     row = {**latency(samples), **conditions(gpu, system, start, end, big_cores), "inferences": len(samples),
            "ready_ms": 1000 * (markers["ready"]["time"] - result["started"]),
            "idle_rss_kib": markers["ready"]["VmRSS"], "peak_rss_kib": markers["done"]["VmHWM"]}
+    previous = result["started"]
+    for event in result["events"]:
+        if event["event"] == "stage":
+            name = event["name"]
+            row.update({f"stage_ms.{name}": 1000 * (event["time"] - previous), f"rss_kib.{name}": event["VmRSS"],
+                        f"anon_kib.{name}": event["RssAnon"]})
+            previous = event["time"]
+    if "convert_ms" in samples[0]:
+        row["convert_ms.p50"] = median(sample["convert_ms"] for sample in samples)
     if result["cell"]["mode"] == "cold":
         row["first_ms"] = sum(samples[0][phase] for phase in PHASES)
         row["startup_to_first_ms"] = 1000 * (samples[0]["time"] - result["started"])
@@ -94,6 +113,27 @@ def paired(runs):
                 "percent": interval([100 * (b - a) / a for a, b in zip(python, rust)]) if all(python) else None,
             }
     return report
+
+
+def compare(runs):
+    """同一輪內兩個變體相減。核心配置對照另以語言區分。"""
+    groups = defaultdict(lambda: defaultdict(dict))
+    for cell, row in runs:
+        role = f"{cell['language']}-{cell['variant']}" if cell["suite"] == "cores" else cell["variant"]
+        groups[f"{cell['suite']}/{cell['ep']}/n{cell['n']}", cell["suite"]][cell["pair"]][role] = row
+    report = defaultdict(dict)
+    for (name, suite), rounds in groups.items():
+        for candidate, reference in COMPARISONS.get(suite, ()):
+            complete = [row for _, row in sorted(rounds.items()) if {candidate, reference} <= row.keys()]
+            for metric in complete[0][reference] if complete else ():
+                before, after = ([row[role].get(metric) for row in complete] for role in (reference, candidate))
+                if not all(isinstance(value, (int, float)) for value in before + after):
+                    continue
+                report[name].setdefault(f"{candidate}-{reference}", {})[metric] = {
+                    "reference": before, "candidate": after,
+                    "difference": interval([b - a for a, b in zip(before, after)]),
+                    "percent": interval([100 * (b - a) / a for a, b in zip(before, after)]) if all(before) else None}
+    return dict(report)
 
 
 def decompose(values, rewrite):
@@ -168,7 +208,7 @@ def main():
         if cell["suite"] == "sustain":
             sustained[f"{cell['ep']}/{cell['language']}"] = drift(result, gpu)
     print(json.dumps({"processes": [{"cell": cell, **row} for cell, row in runs], "failed": failed,
-                      "paired_rust_minus_python": paired(runs), "ablation": ablation(runs),
+                      "paired_rust_minus_python": paired(runs), "comparisons": compare(runs), "ablation": ablation(runs),
                       "sustained_drift": sustained}, ensure_ascii=False, indent=1))
 
 

@@ -52,6 +52,27 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(result["difference"]["mean"], -4)
         self.assertAlmostEqual(result["percent"]["mean"], (-30 - 25) / 2)
 
+    def test_stage_times_and_memory_are_split_between_load_steps(self):
+        result = process(0, mode="cold")
+        result["events"][:0] = [{"event": "stage", "name": "interpreter", "time": 1.2, "VmRSS": 10, "RssAnon": 4},
+                                {"event": "stage", "name": "session", "time": 1.9, "VmRSS": 60, "RssAnon": 50}]
+        row = summary.metrics(result, GPU, [], set())
+        self.assertAlmostEqual(row["stage_ms.interpreter"], 200)
+        self.assertAlmostEqual(row["stage_ms.session"], 700)
+        self.assertEqual((row["rss_kib.interpreter"], row["anon_kib.session"]), (10, 50))
+
+    def test_comparisons_pair_variants_within_the_same_round(self):
+        def run(variant, pair, value):
+            return process(0, variant=variant, pair=pair, suite="matrix")["cell"], {"x": value}
+
+        runs = [run("baseline", 1, 10), run("optimized", 1, 6), run("rust", 1, 5),
+                run("baseline", 2, 20), run("optimized", 2, 9), run("rust", 2, 9), run("rust", 3, 1)]
+        report = summary.compare(runs)["matrix/cuda/n1"]
+        self.assertEqual(report["rust-optimized"]["x"]["difference"]["mean"], -0.5)
+        self.assertEqual(report["rust-baseline"]["x"]["reference"], [10, 20])
+        self.assertEqual(report["optimized-baseline"]["x"]["candidate"], [6, 9])
+        self.assertNotIn("pre-baseline", report)
+
     def test_ablation_splits_allocator_implementation_and_remaining_difference(self):
         values = {"baseline": 10, "allocator": 8, "preallocated": 7, "blob": 6,
                   "allocator-preallocated": 5, "allocator-blob": 4, "rust": 3}

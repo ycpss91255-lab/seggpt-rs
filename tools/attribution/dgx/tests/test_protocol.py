@@ -51,8 +51,52 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(env["MALLOC_MMAP_THRESHOLD_"], "131072")
         self.assertEqual(env["I48_PREPROCESS"], "blob")
 
-    def test_sustain_and_audit_are_single_prompt_pairs_for_all_gpu_providers(self):
-        for suite, mode in (("sustain", "sustain"), ("audit", "cold")):
-            cells = protocol.plan(suite)
-            self.assertEqual(len(cells), 6)
-            self.assertEqual({(c.n, c.mode) for c in cells}, {(1, mode)})
+    def test_sustain_is_a_single_prompt_pair_for_all_gpu_providers(self):
+        cells = protocol.plan("sustain")
+        self.assertEqual(len(cells), 6)
+        self.assertEqual({(c.n, c.mode) for c in cells}, {(1, "sustain")})
+
+    def test_audit_covers_every_option_threshold_in_both_languages(self):
+        cells = protocol.plan("audit")
+        self.assertEqual({(c.ep, c.n, c.language) for c in cells}, {
+            (ep, n, language) for ep in protocol.PROVIDERS for n in (1, 4, 8) for language in ("python", "rust")})
+        self.assertEqual({c.mode for c in cells}, {"cold"})
+
+    def test_matrix_compares_rust_with_both_python_versions_in_every_round(self):
+        cells = protocol.plan("matrix")
+        for ep in protocol.PROVIDERS:
+            for n in protocol.COUNTS:
+                for pair in range(1, 6):
+                    names = [c.variant for c in cells if (c.ep, c.n, c.pair) == (ep, n, pair)]
+                    expected = {"baseline", "optimized", "rust"} | ({"pre", "post"} if pair <= 3 else set())
+                    self.assertEqual((set(names), len(names)), (expected, len(expected)))
+        first = [next(c.variant for c in cells if (c.ep, c.n, c.pair) == ("cuda", 1, pair)) for pair in (1, 2, 3)]
+        self.assertEqual(len(set(first)), 3)
+        self.assertEqual({c.mode for c in cells}, {"warm"})
+
+    def test_each_control_changes_one_setting_and_shares_the_allocator(self):
+        def settings(suite, variant, **fields):
+            cell = next(c for c in protocol.plan(suite) if c.variant == variant)
+            return protocol.environment(cell._replace(**fields))
+
+        retained = protocol.RETAIN
+        pre, post = {"I48_PREPROCESS": "preallocated"}, {"I48_POSTPROCESS": "fast"}
+        for variant, extra in (("baseline", {}), ("rust", {}), ("pre", pre), ("post", post),
+                               ("optimized", {**pre, **post})):
+            self.assertEqual(settings("matrix", variant, n=1), {**retained, **extra})
+        self.assertEqual(settings("core", "shared"), {**settings("core", "optimized"), "I48_CORE": "shared"})
+        self.assertEqual(settings("tail", "optimized"), settings("matrix", "optimized", n=1))
+        self.assertEqual(settings("startup", "baseline"), {})
+        self.assertEqual(settings("startup", "pyc"), {
+            "PYTHONDONTWRITEBYTECODE": "", "PYTHONPYCACHEPREFIX": "/ws/cache/pyc"})
+        tensors = settings("startup", "tensors")
+        self.assertEqual(settings("startup", "tensors-nocv2"), {**tensors, "I48_STUB_CV2": "1"})
+        self.assertEqual(settings("boundary", "ortvalue"), {**retained, "I48_ORTVALUE": "1"})
+
+    def test_only_the_core_placement_control_leaves_big_cores(self):
+        self.assertEqual({c.variant: protocol.pinned(c) for c in protocol.plan("cores")},
+                         {"t10-any": False, "t10-big": True})
+        for suite in ("matrix", "core", "tail", "startup", "boundary"):
+            self.assertTrue(all(protocol.pinned(c) for c in protocol.plan(suite)))
+        for suite in ("timing", "ablation", "faults", "sustain", "audit", "cpu"):
+            self.assertFalse(any(protocol.pinned(c) for c in protocol.plan(suite)))

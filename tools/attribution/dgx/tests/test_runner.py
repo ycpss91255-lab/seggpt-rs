@@ -15,6 +15,19 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(python[1:], ["-m", "tools.attribution.dgx.worker", "cuda-tf32", "2", "warm",
                                       "/m/seggpt_n2.onnx"])
 
+    def test_pinned_cells_run_on_the_selected_cores(self):
+        cell = protocol.Cell("matrix", "cuda", 1, "warm", 1, "rust", "rust")
+        self.assertEqual(runner.command(cell, Path("/m"), Path("/b"), [5, 7])[:4], ["taskset", "-c", "5,7", "/b"])
+        self.assertEqual(runner.command(cell._replace(suite="timing"), Path("/m"), Path("/b"), [5, 7])[0], "/b")
+
+    def test_library_cache_sums_the_files_loaded_by_the_audited_process(self):
+        with TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "a.so").write_bytes(b"x" * 5000)
+            (root / "b.so").write_bytes(b"x" * 10)
+            self.assertEqual(runner.library_cache([root / "a.so", root / "b.so", root / "gone.so"]),
+                             {"files": 2, "resident": 3, "total": 3})
+
     def test_resume_keeps_complete_cells_and_archives_failed_attempts(self):
         with TemporaryDirectory() as root:
             cell = Path(root) / "cell"

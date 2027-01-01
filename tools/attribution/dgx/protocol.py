@@ -6,6 +6,8 @@ from collections import namedtuple
 PROVIDERS = ("cuda", "cuda-tf32", "tensorrt")
 COUNTS = (1, 2, 4, 8)
 VARIANTS = ("baseline", "allocator", "preallocated", "blob", "allocator-preallocated", "allocator-blob")
+SUITES = ("timing", "sustain", "ablation", "faults", "audit", "cpu",
+          "matrix", "core", "tail", "startup", "boundary", "cores")
 THREADS = (4, 10, 20)
 # 固定 glibc 門檻，關閉會隨釋放大小調高的動態 mmap 門檻。
 MMAP = {"MALLOC_MMAP_THRESHOLD_": "131072", "MALLOC_TRIM_THRESHOLD_": "131072"}
@@ -13,6 +15,17 @@ MMAP = {"MALLOC_MMAP_THRESHOLD_": "131072", "MALLOC_TRIM_THRESHOLD_": "131072"}
 RETAIN = {"MALLOC_MMAP_MAX_": "0", "MALLOC_TRIM_THRESHOLD_": str(1024**3)}
 # N=8 圖在 15 GiB 的 arena 上限下無法完成，兩端改用同一個 24 GiB 上限。
 N8_ARENA = {"I35_N8_ARENA_BYTES": str(24 * 1024**3)}
+
+PRE = {"I48_PREPROCESS": "preallocated"}
+POST = {"I48_POSTPROCESS": "fast"}
+TENSORS = {"I48_TENSORS": "/ws/cache/tensors"}
+# 每個對照相對於所屬基準只改一項設定。
+CONTROLS = {
+    "pre": PRE, "post": POST, "optimized": {**PRE, **POST}, "shared": {**PRE, **POST, "I48_CORE": "shared"},
+    "pyc": {"PYTHONDONTWRITEBYTECODE": "", "PYTHONPYCACHEPREFIX": "/ws/cache/pyc"},
+    "tensors": TENSORS, "tensors-nocv2": {**TENSORS, "I48_STUB_CV2": "1"},
+    "ortvalue": {"I48_ORTVALUE": "1"},
+}
 
 Cell = namedtuple("Cell", "suite ep n mode pair language variant")
 Cell.name = property(lambda cell: "-".join(filter(None, (
@@ -28,6 +41,18 @@ def pairs(mode, n):
 def alternating(pair, **fields):
     languages = ("python", "rust") if pair % 2 else ("rust", "python")
     return [Cell(pair=pair, language=language, **fields) for language in languages]
+
+
+def rotated(variants, pair):
+    """每輪換不同的起點，避免固定的先後順序。"""
+    offset = (pair - 1) % len(variants)
+    return variants[offset:] + variants[:offset]
+
+
+def controlled(suite, mode, providers, counts, rounds, variants):
+    return [Cell(suite, ep, n, mode, pair, "rust" if variant == "rust" else "python", variant)
+            for pair in range(1, rounds + 1) for ep in providers for n in counts
+            for variant in rotated(variants(pair), pair)]
 
 
 def timing():
@@ -66,10 +91,28 @@ def plan(suite):
     if suite == "cpu":
         return [cell for pair in (1, 2, 3) for threads in THREADS
                 for cell in alternating(pair, suite=suite, ep="cpu", n=1, mode="warm", variant=f"t{threads}")]
-    if suite in ("sustain", "audit"):
-        mode = "sustain" if suite == "sustain" else "cold"
+    if suite == "sustain":
         return [cell for index, ep in enumerate(PROVIDERS, 1)
-                for cell in alternating(index, suite=suite, ep=ep, n=1, mode=mode, variant="")]
+                for cell in alternating(index, suite=suite, ep=ep, n=1, mode=suite, variant="")]
+    if suite == "audit":
+        # N=1／4／8 分別涵蓋各組 CUDA 選項的門檻。
+        return [cell for index, ep in enumerate(PROVIDERS, 1) for n in (1, 4, 8)
+                for cell in alternating(index, suite=suite, ep=ep, n=n, mode="cold", variant="")]
+    if suite == "matrix":
+        return controlled(suite, "warm", PROVIDERS, COUNTS, 5, lambda pair: (
+            "baseline", "optimized", "rust", *(("pre", "post") if pair <= 3 else ())))
+    if suite == "core":
+        return controlled(suite, "warm", PROVIDERS, (1,), 5, lambda _: ("optimized", "shared", "rust"))
+    if suite == "tail":
+        return controlled(suite, "long", PROVIDERS, (1,), 3, lambda _: ("baseline", "optimized", "rust"))
+    if suite == "startup":
+        return controlled(suite, "cold", ("cuda", "tensorrt"), (1,), 10, lambda _: (
+            "baseline", "rust", "pyc", "tensors", "tensors-nocv2"))
+    if suite == "boundary":
+        return controlled(suite, "diagnostic", PROVIDERS, (1,), 3, lambda _: ("ortvalue",))
+    if suite == "cores":
+        return [cell for pair in (1, 2, 3) for variant in rotated(("t10-any", "t10-big"), pair)
+                for cell in alternating(pair, suite=suite, ep="cpu", n=1, mode="warm", variant=variant)]
     raise ValueError(f"未知的實驗：{suite}")
 
 
@@ -85,4 +128,13 @@ def environment(cell):
         result["I48_PREPROCESS"] = cell.variant.removeprefix("allocator-")
     if cell.suite == "cpu":
         result["I48_THREADS"] = cell.variant.removeprefix("t")
-    return result
+    if cell.suite == "cores":
+        result["I48_THREADS"] = "10"
+    if cell.suite in ("matrix", "core", "tail", "boundary"):
+        result.update(RETAIN)
+    return {**result, **CONTROLS.get(cell.variant, {})}
+
+
+def pinned(cell):
+    """第三輪固定在大核，只有核心配置對照的一組例外。"""
+    return cell.suite in ("matrix", "core", "tail", "startup", "boundary") or cell.variant == "t10-big"

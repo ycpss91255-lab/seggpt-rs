@@ -18,9 +18,11 @@ def model_path(cell, models):
     return models / (f"context_n{cell.n}.onnx" if cell.ep == "tensorrt" else f"seggpt_n{cell.n}.onnx")
 
 
-def command(cell, models, rust):
+def command(cell, models, rust, cores=()):
     entry = ([str(rust), "--i35-worker"] if cell.language == "rust"
              else [sys.executable, "-m", "tools.attribution.dgx.worker"])
+    if protocol.pinned(cell):
+        entry = ["taskset", "-c", ",".join(map(str, cores)), *entry]
     return [*entry, cell.ep, str(cell.n), cell.mode, str(model_path(cell, models))]
 
 
@@ -64,6 +66,19 @@ def residency(path):
             return sum(value & 1 for value in vector), pages
 
 
+def library_cache(paths):
+    """啟動前各共用函式庫在檔案快取中的頁數合計。"""
+    pages = [residency(path) for path in paths if path.is_file()]
+    return {"files": len(pages), "resident": sum(page[0] for page in pages), "total": sum(page[1] for page in pages)}
+
+
+def audited_libraries(destination, cell):
+    """取用同一 EP 與語言在稽核時載入的函式庫清單。"""
+    for path in destination.parent.glob(f"audit-{cell.ep}-n1-*-{cell.language}/result.json"):
+        return [Path(name) for name in json.loads(path.read_text()).get("shared_objects", ())]
+    return []
+
+
 def execute(cell, destination, models, rust, sampler):
     destination.mkdir(parents=True)
     model = model_path(cell, models)
@@ -81,11 +96,13 @@ def execute(cell, destination, models, rust, sampler):
     result = {"cell": cell._asdict(), "gate": wait_quiet(read, sleep, 900),
               "environment": protocol.environment(cell),
               "file_cache_pages": {path.name: residency(path) for path in files}, "events": []}
+    if cell.suite == "startup":
+        result["library_cache_pages"] = library_cache(audited_libraries(destination, cell))
     sampler.record(destination)
     errors = (destination / "stderr.log").open("w")
     try:
         result["started"] = time()
-        with subprocess.Popen(command(cell, models, rust), stdout=subprocess.PIPE, stderr=errors,
+        with subprocess.Popen(command(cell, models, rust, sorted(telemetry.big_cores())), stdout=subprocess.PIPE, stderr=errors,
                               text=True, env=env) as worker:
             sampler.worker = worker.pid
             for line in worker.stdout:
@@ -95,7 +112,10 @@ def execute(cell, destination, models, rust, sampler):
                 event = json.loads(line[4:])
                 result["events"].append(event)
                 if cell.suite == "audit" and event["event"] == "ready":
+                    maps = Path(f"/proc/{worker.pid}/maps").read_text()
                     result["libraries"] = audit.libraries(worker.pid)
+                    result["build_ids"] = {Path(name).name: audit.build_id(name) for name in audit.mapped(maps)}
+                    result["shared_objects"] = audit.shared_objects(maps)
             result["exit_code"] = worker.wait()
     finally:
         sampler.finish()
@@ -115,7 +135,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("models", type=Path)
     parser.add_argument("rust", type=Path)
-    parser.add_argument("suites", nargs="+", choices=("timing", "sustain", "ablation", "faults", "audit", "cpu"))
+    parser.add_argument("suites", nargs="+", choices=protocol.SUITES)
     parser.add_argument("--only", help="只執行名稱包含此字串的格")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
