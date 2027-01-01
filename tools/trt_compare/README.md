@@ -21,6 +21,7 @@ python3 -B -m tools.trt_compare.runner diagnose --workspace <jetson-workspace> -
 python3 -B -m tools.trt_compare.outputs --workspace <jetson-workspace>
 
 python3 -B -m tools.trt_compare.summary <jetson-workspace>/i47/raw > summary.json
+python3 -B -m tools.trt_compare.options <jetson-workspace>/i47/raw > <jetson-workspace>/i47/raw/options.json
 python3 -B -m tools.trt_compare.public_data <jetson-workspace>/i47/raw data.tar.gz --omit <主機名稱>
 ```
 
@@ -31,9 +32,10 @@ python3 -B -m tools.trt_compare.public_data <jetson-workspace>/i47/raw data.tar.
 - 彙整的 `groups` 各欄是該組各格的 `average`／`min`／`max`。`tj_max_c` 先取每格的 Tj 最高值，所以整組的最高溫度是 `tj_max_c.max`，`tj_max_c.average` 則是各格最高值的平均。
 - 延遲取 `trtexec` 的 `latencyMs`，也就是 H2D、compute、D2H 三段相加。
 - 兩版旗標的對齊方式寫在 `protocol.py`。
+- `options.json` 逐項列出兩版相同（`same`）、值不同（`different`）及單版才有（`only`）的選項。同一 kind 下結果一致的格子合併列在 `cells`。建置時略過推論，`inactive_sections` 標示不生效的區塊。
 
 測試：
 
 ```bash
-python3 -B -m unittest tools.trt_compare.tests.test_{protocol,runner,summary,public_data,outputs,images}
+python3 -B -m unittest tools.trt_compare.tests.test_{protocol,runner,summary,public_data,outputs,images,options}
 ```
