@@ -13,14 +13,14 @@ from tools.attribution.jetson.protocol import plan
 
 
 def complete(mode, exit_code, events):
-    events = [event for event in events if event["event"] != "mask"]
+    events = [event for event in events if event["event"] not in ("mask", "stage")]
     kinds = [event["event"] for event in events]
     count = kinds.count("sample")
     if exit_code or kinds != ["ready", "begin", *(["sample"] * count), "done"]:
         return False
     if mode == "sustain":
         return count > 0 and events[-1]["time"] - events[1]["time"] >= 600
-    return count == {"smoke": 1, "cold": 1, "warm": 100}[mode]
+    return count == {"smoke": 1, "cold": 1, "warm": 100, "long": 1000}[mode]
 
 
 def fresh_ack(request_time, ack_time, pending):
