@@ -57,18 +57,19 @@ fi
 
 run() {  # run NAME GROUPS CONTROL_ENV [runner 參數...]
   local name=$1 groups=$2 control=$3; shift 3
-  local args=(--mode warm --mode cold --warm-pairs 6 --cold-pairs 6 "$@")
+  local args=("$@")
   local last
   last=$(tail -n 1 "$v2/$name/matrix.log" 2>/dev/null)
   [[ $last == *" MATRIX_DONE ${args[*]}" ]] && return 0
   SEGGPT_GROUPS=$groups SEGGPT_CONTROL_ENV=$control "$here/matrix.sh" "$v2/$name" "${args[@]}"
   log "matrix $name done"
 }
-run main "$all" ""
-run a2-preallocated "$all" "I35_PY_PREPROCESS=preallocated"
-run a2-postprocess-cached "$ends" "I35_PY_POSTPROCESS=cached"
-run cv2-one-thread "cuda:1 cuda:8" "I35_CV2_THREADS=1"
-run pinned-cpu4-7 "cuda:1 cuda:8" "" --cpuset 4-7
-run iobinding "$ends" "I35_IOBINDING=1"
-run smaps "$all" "" --smaps
+baseline=(--mode warm --mode cold --warm-pairs 6 --cold-pairs 6)
+run main "$all" "" "${baseline[@]}"
+run a2-preallocated "$all" "I35_PY_PREPROCESS=preallocated" "${baseline[@]}"
+run a2-postprocess-cached "$ends" "I35_PY_POSTPROCESS=cached" "${baseline[@]}"
+run cv2-one-thread "cuda:1 cuda:8" "I35_CV2_THREADS=1" "${baseline[@]}"
+run pinned-cpu4-7 "cuda:1 cuda:8" "" "${baseline[@]}" --cpuset 4-7
+run iobinding "$ends" "I35_IOBINDING=1" "${baseline[@]}"
+run smaps "$all" "" --smaps --mode warm --warm-pairs 2
 log QUEUE_DONE

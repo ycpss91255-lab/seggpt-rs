@@ -13,7 +13,7 @@ from rust.jetson.deployment_summary import (
     clock_and_fan, during, parse_tegrastats, statistics, summarize_thermals,
 )
 from tools.attribution.jetson.protocol import PHASES, latencies, plan
-from tools.attribution.jetson.runner import host_reading
+from tools.attribution.jetson.runner import host_reading, select
 
 
 # Student t 雙尾 95% 臨界值，索引為自由度。
@@ -235,7 +235,20 @@ def main():
             mode, number = match.groups()
             pair = int(number)
             counts[mode] = max(counts[mode], pair + pair % 2)
-    for step in plan(counts["warm"], counts["cold"]):
+    # JP7 保存完整的 runner 參數，避免把未排程的模式與對數列為 pending。
+    inputs = args.raw.parent / "inputs.txt"
+    modes = None
+    if inputs.is_file():
+        command = next((line.split()[1:] for line in inputs.read_text().splitlines()
+                        if line.startswith("runner ")), [])
+        options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+        options.add_argument("--mode", action="append")
+        options.add_argument("--warm-pairs", type=int, default=counts["warm"])
+        options.add_argument("--cold-pairs", type=int, default=counts["cold"])
+        config, _ = options.parse_known_args(command)
+        modes = config.mode
+        counts = {"warm": config.warm_pairs, "cold": config.cold_pairs}
+    for step in select(plan(counts["warm"], counts["cold"]), modes=modes):
         ep, n, mode, pair, language = step
         directory = args.raw / f"{ep}-n{n}-{mode}-{pair}-{language}"
         result_path = directory / "result.json"

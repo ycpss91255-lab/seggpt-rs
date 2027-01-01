@@ -98,7 +98,17 @@ class SmapsTest(unittest.TestCase):
 
     def test_queue_runs_separate_smaps_matrix(self):
         root = Path(__file__).parents[1]
-        self.assertIn('run smaps "$all" "" --smaps', (root / "jp7/queue.sh").read_text())
+        import shlex
+        from tools.attribution.jetson import runner
+        queue = (root / "jp7/queue.sh").read_text()
+        args = shlex.split(next(line for line in queue.splitlines() if line.startswith("run smaps ")))[4:]
+        self.assertEqual(args, ["--smaps", "--mode", "warm", "--warm-pairs", "2"])
+        self.assertIn('local args=("$@")', queue)
+        self.assertIn('MATRIX_DONE ${args[*]}', queue)
+        self.assertIn('--mode cold', (root / "jp7/matrix.sh").read_text())
+        steps = runner.select(runner.plan(int(args[-1]), 6), modes={args[2]})
+        self.assertEqual(len(steps), 32)
+        self.assertEqual([s[-1] for s in steps], ["python", "rust", "rust", "python"] * 8)
         self.assertIn('diagnostic.add_argument("--smaps"', (root / "runner.py").read_text())
 
     def test_runner_reads_live_worker_proc_for_both_languages(self):

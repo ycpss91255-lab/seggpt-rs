@@ -120,3 +120,18 @@ class SummaryTest(unittest.TestCase):
         row = summary.summarize(data, [])
         self.assertEqual(row.get("smaps"), detail)
         self.assertEqual(row["peak_rss_kib"], 900)
+
+    def test_smaps_matrix_only_lists_requested_warm_pairs(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        with TemporaryDirectory() as tmp, patch("builtins.print") as output:
+            raw = Path(tmp) / "raw"
+            raw.mkdir()
+            (raw.parent / "inputs.txt").write_text("runner --smaps --mode warm --warm-pairs 2\n")
+            with patch("sys.argv", ["summary", str(raw)]):
+                summary.main()
+            steps = [row["step"] for row in json.loads(output.call_args.args[0])["runs"]]
+            self.assertEqual(len(steps), 32)
+            self.assertEqual({tuple(row[2:4]) for row in steps}, {("warm", 1), ("warm", 2)})

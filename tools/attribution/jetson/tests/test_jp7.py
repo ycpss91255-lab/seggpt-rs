@@ -12,7 +12,7 @@ class Jp7Test(unittest.TestCase):
         self.assertIn('set -- --warm-pairs 6 "$@"', matrix)
         self.assertIn('set -- --cold-pairs 6 "$@"', matrix)
         self.assertIn('--ep "$ep" --n "$n" "$@"', matrix)
-        self.assertIn('local args=(--mode warm --mode cold --warm-pairs 6 --cold-pairs 6 "$@")', queue)
+        self.assertIn('baseline=(--mode warm --mode cold --warm-pairs 6 --cold-pairs 6)', queue)
         self.assertIn('"$here/matrix.sh" "$v2/$name" "${args[@]}"', queue)
 
     def test_resume_requires_matching_matrix_arguments(self):

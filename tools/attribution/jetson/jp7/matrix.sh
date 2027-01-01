@@ -8,8 +8,17 @@
 # GPU／EMC devfreq、CPU policy 頻率 500 ms 原始樣本 → runner（逐程序檢查他人 CPU 與登入者，被標記就重跑）。
 set -uo pipefail
 out=${1:?用法：matrix.sh OUTPUT [runner 參數...]}; shift
-case " $* " in *" --warm-pairs "*|*" --warm-pairs="*) ;; *) set -- --warm-pairs 6 "$@" ;; esac
-case " $* " in *" --cold-pairs "*|*" --cold-pairs="*) ;; *) set -- --cold-pairs 6 "$@" ;; esac
+# 明確指定模式時，只補該模式需要的預設值，讓完成標記與佇列參數一致。
+modes=" $* "
+if [[ $modes != *" --mode "* && $modes != *" --mode="* ]]; then
+  modes=" --mode warm --mode cold "
+fi
+if [[ $modes == *" --mode warm "* || $modes == *" --mode=warm "* ]]; then
+  case " $* " in *" --warm-pairs "*|*" --warm-pairs="*) ;; *) set -- --warm-pairs 6 "$@" ;; esac
+fi
+if [[ $modes == *" --mode cold "* || $modes == *" --mode=cold "* ]]; then
+  case " $* " in *" --cold-pairs "*|*" --cold-pairs="*) ;; *) set -- --cold-pairs 6 "$@" ;; esac
+fi
 ws=${SEGGPT_JETSON_WORKSPACE:-$HOME/seggpt_rust_ws}
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 img=${SEGGPT_JETSON_IMAGE:-seggpt-jetson7:i46}
