@@ -71,7 +71,9 @@ run python3 -m tools.attribution.dgx.public_data /ws/output/raw /ws/output/publi
 
 `core` 的 `shared` 同時更換 ORT 核心並改走 C API。NumPy 直接檢視 OrtValue 的輸出，最後一個檢視釋放後才回收。`audit` 在三種後端的 N=1／8 另跑 `shared`，沿用原版前後處理，供比對函式庫、建置資訊、生效選項、預測張量與遮罩。
 
-沿用上方的 `run` 與 `BIN`。先用 `worker --dump` 儲存 N=1 張量，再在第三輪輸出目錄跑 `audit`，讓 `startup` 能依載入清單檢查函式庫快取。`startup.py` 另測空程序、Python 直譯器、個別匯入與 Rust 說明指令，暖機一輪後計時 10 輪。
+沿用上方的 `run` 與 `BIN`。先用 `worker --dump` 儲存 N=1 張量，再在第三輪輸出目錄跑 `audit`，讓 `startup` 能依載入清單檢查函式庫快取。`startup.py` 另測空程序、Python 直譯器、個別匯入與 Rust 說明指令，包含隔離啟動及單執行緒 OpenBLAS 匯入 NumPy，暖機一輪後計時 10 輪。
+
+`startup` 的三項單獨對照為 `openblas1`（`OPENBLAS_NUM_THREADS=1`）、`isolated`（`-I -S`，補回工作區與套件路徑）、`lazy`（略過統計與非必要診斷匯入，延後匯入雜湊模組）。`lean` 合併三項設定，`tensors-lean` 再改用預存張量並省略 OpenCV。請用新的輸出目錄，避免續跑時混入舊版啟動階段。
 
 `http_runner --workers` 在 CUDA、TensorRT 上固定 N=1，沿用上述 glibc 設定。Python 原版、最佳化 Python 與 Rust 原版各以 2／4 個獨立程序與 session 跑 3 輪，客戶端專用兩個小核。閉迴路並行數等於程序數，開迴路到達率取同組最慢版本試跑吞吐量的 80%。
 
@@ -82,9 +84,22 @@ run python3 -m tools.attribution.dgx.runner "$OUT" /ws/models "$BIN/seggpt_rs" a
 run python3 -m tools.attribution.dgx.runner "$OUT" /ws/models "$BIN/seggpt_rs" matrix core tail startup boundary cores
 run python3 -m tools.attribution.dgx.startup "$OUT/startup.json" "$BIN"
 run python3 -m tools.attribution.dgx.http_runner "$OUT" /ws/models "$BIN" /ws/data/testset --workers
+run python3 -m tools.attribution.dgx.runner "$OUT" /ws/models "$BIN/seggpt_rs" startup --importtime
+run python3 -m tools.attribution.dgx.png "$OUT/png.json" /ws/data/testset "$BIN/seggpt_rs"
+run python3 -m tools.attribution.dgx.memory "$OUT/memory.json" /ws/models "$BIN" /ws/data/testset
 run python3 -m tools.attribution.dgx.summary "$OUT" > "$WS/output/round3/summary.json"
 run python3 -m tools.attribution.dgx.public_data "$OUT" /ws/output/round3.tar.gz --prefix round3 --omit 主機名稱
 ```
+
+### 獨立診斷與彙整
+
+請在計時佇列結束後依序執行診斷，避免互相干擾。
+
+- `startup --importtime` 對每個 Python 啟動版本各跑一次 CUDA、N=1，將 `-X importtime` 紀錄存入 `imports-版本/importtime.log`，單位為微秒。
+- `png` 取首筆測試案例的目標 PNG，交替執行 10 對程序。兩端先讀檔再解碼至 RGB，分別比較首次耗時和其後 30 次的中位數。
+- `memory` 用 CUDA、TensorRT 與 N=1，對三個 HTTP 版本各跑 3 輪。每組啟動 1／2／4 個程序，各完成一筆推論後讀取 `smaps_rollup`。原始檔保留逐程序及加總的 RSS、PSS、USS（私有乾淨頁加私有髒頁）與匿名頁，單位為 KiB。彙整按程序數比較總量。
+
+`summary` 將 Python 的 `interpreter` 和 Rust 的 `process` 統一列為 `runtime`，保留獨立的 `harness`。`load_ms` 從啟動算到建立 session 前，`trim_ms` 從 session 完成算到 `ready`，包含這段期間的驗證等工作。比較兩端的中位數只採用同輪配對完整的資料。公開封存包含上述診斷檔。
 
 要分辨 multipart 解析對 HTTP 延遲的影響，請在彙整與封存前執行下列指令。固定 N=1，在 CUDA、TensorRT 各用 1／2 個 worker 跑 3 輪開、閉迴路。`split` 只比 `optimized` 多開 `--split-multipart`，依行首邊界切割影像，並以 Rust 作為對照。到達率另行試跑。
 
