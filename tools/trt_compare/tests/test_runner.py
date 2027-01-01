@@ -16,6 +16,9 @@ here = pathlib.Path(__file__).parent
 with open(here / "calls.jsonl", "a") as calls:
     calls.write(json.dumps({"argv": argv, "owner": (here / "measure.owner").read_text()}) + "\\n")
 print("Engine built in 1.5 sec.")
+if (here / "save-engine").exists():
+    saved = next(arg.split("/engine/")[1] for arg in argv if arg.startswith("--saveEngine="))
+    (here / "engine" / saved).write_bytes(b"new engine")
 if any("seggpt_n8" in arg for arg in argv):
     print("Could not find any implementation for node Conv", file=sys.stderr)
     sys.exit(1)
@@ -115,6 +118,22 @@ class RunnerTest(unittest.TestCase):
         os.waitpid(pid, 0)
         self.assertEqual((ready.read_text(), finish.read_text()), ("1", "1"))
         self.assertEqual(len(self.calls()), 3)
+
+    def test_engine_size_is_recorded_only_for_an_engine_this_cell_built(self):
+        for name in ("trt10-n1.plan", "trt10-n8.plan"):
+            (self.config.engine / name).write_bytes(b"old")
+            os.utime(self.config.engine / name, (1, 1))
+        steps = {"failed": ("build", 8, 1, "trt10"), "limited": ("limited", 1, 1, "trt10"),
+                 "latency": ("latency", 1, 1, "trt10"), "stale": ("build", 1, 1, "trt10")}
+        runner.run_round(self.config, list(steps.values()), 60)
+        (self.root / "save-engine").touch()
+        built = [("build", 1, 2, "trt10"), ("tf32build", 1, 1, "trt10")]
+        runner.run_round(self.config, built, 60)
+        sizes = {name: self.result("{}-n{}-r{}-{}".format(*step))["engine_bytes"]
+                 for name, step in steps.items()}
+        self.assertEqual(sizes, dict.fromkeys(steps))
+        self.assertEqual([self.result("{}-n{}-r{}-{}".format(*step))["engine_bytes"]
+                          for step in built], [10, 10])
 
 
 if __name__ == "__main__":

@@ -133,6 +133,14 @@ def execute(config, name, command, log):
     return code
 
 
+def built_engine_bytes(path, step, code, started):
+    """只計入本格成功建出的檔案，避免把先前留下的 engine 當成結果。"""
+    if step[0] not in ("build", "tf32build") or code != 0 or not path.is_file():
+        return None
+    stat = path.stat()
+    return stat.st_size if stat.st_mtime > started else None
+
+
 def run_cell(config, step):
     kind, n, repeat, version = step
     cell = config.raw / f"{kind}-n{n}-r{repeat}-{version}"
@@ -155,7 +163,7 @@ def run_cell(config, step):
         "step": step, "image": IMAGES[version], "arguments": args,
         "status": "complete" if code == 0 else "failed", "exit_code": code,
         "started": started, "finished": finished, "before": before, "after": environment(),
-        "engine_bytes": engine.stat().st_size if engine.is_file() else None,
+        "engine_bytes": built_engine_bytes(engine, step, code, started),
     }
     partial = cell / "result.json.partial"
     partial.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
