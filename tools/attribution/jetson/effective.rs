@@ -107,3 +107,10 @@ pub fn provider_options() -> Value {
             .collect(),
     )
 }
+
+pub fn build_info() -> String {
+    // ORT 回傳靜態字串，呼叫者不釋放。
+    unsafe { CStr::from_ptr((ort::api().GetBuildInfoString)()) }
+        .to_string_lossy()
+        .into_owned()
+}

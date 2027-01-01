@@ -116,6 +116,39 @@ def event(name, **fields):
     print("I35 " + json.dumps({"event": name, "time": time(), **fields}), flush=True)
 
 
+def open_session(ort, ep, n, model):
+    options = ort.SessionOptions()
+    gpu_only, threads = session_settings(ep, os.environ)
+    if gpu_only:
+        options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+    if threads:
+        options.intra_op_num_threads = threads
+    if os.getenv("I48_AUDIT"):
+        options.log_severity_level = 1
+    profile = os.getenv("I35_PROFILE")
+    if profile:
+        options.enable_profiling = True
+        options.profile_file_prefix = profile
+    selected = providers(ep, n)
+    session = ort.InferenceSession(model, sess_options=options, providers=selected)
+    if session.get_providers()[0] != selected[0][0]:
+        raise RuntimeError(f"預期 {selected[0][0]}，實際為 {session.get_providers()}")
+    session.disable_fallback()
+    audit = {"ort_version": ort.__version__}
+    if os.getenv("I48_AUDIT"):
+        audit.update(provider_options=session.get_provider_options(), build_info=ort.get_build_info())
+    return (session, lambda inputs: session.run(["pred"], inputs)[0], audit,
+            session.end_profiling if profile else lambda: None)
+
+
+def open_shared_core(ep, n, model):
+    """改用 Rust 載入的 libonnxruntime.so，其餘條件不變。"""
+    from tools.attribution.dgx import capi
+
+    session = capi.Session(model, providers(ep, n))
+    return session, session.run, {"core": "libonnxruntime"}, lambda: None
+
+
 def main(prepare=lambda common: None):
     ep, n, mode, model = sys.argv[1:]
     n = int(n)
@@ -128,7 +161,8 @@ def main(prepare=lambda common: None):
     import hashlib
     import numpy  # noqa: F401
     stage("numpy")
-    import onnxruntime as ort
+    if not os.getenv("I48_CORE"):
+        import onnxruntime as ort
     stage("onnxruntime")
     import cv2  # noqa: F401
     stage("cv2")
@@ -138,28 +172,15 @@ def main(prepare=lambda common: None):
     case = common.cases()[0]
     images = common.load({**case, "refs": [case["refs"][0]] * n})
     stage("decode")
-    options = ort.SessionOptions()
-    gpu_only, threads = session_settings(ep, os.environ)
-    if gpu_only:
-        options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-    if threads:
-        options.intra_op_num_threads = threads
-    if os.getenv("I48_AUDIT"):
-        options.log_severity_level = 1
-    if profile := os.getenv("I35_PROFILE"):
-        options.enable_profiling = True
-        options.profile_file_prefix = profile
-    selected = providers(ep, n)
-    session = ort.InferenceSession(model, sess_options=options, providers=selected)
-    if session.get_providers()[0] != selected[0][0]:
-        raise RuntimeError(f"預期 {selected[0][0]}，實際為 {session.get_providers()}")
-    session.disable_fallback()
+    if os.getenv("I48_CORE"):
+        session, run, audit, finish = open_shared_core(ep, n, model)
+    else:
+        session, run, audit, finish = open_session(ort, ep, n, model)
     stage("session")
     trim = ctypes.CDLL(None).malloc_trim
     trim.argtypes = (ctypes.c_size_t,)
     trim(0)
-    audit = {"provider_options": session.get_provider_options()} if os.getenv("I48_AUDIT") else {}
-    event("ready", pid=os.getpid(), ort_version=ort.__version__, **audit)
+    event("ready", pid=os.getpid(), **audit)
     state = {}
     collections = Collections()
     if mode == "long":
@@ -167,7 +188,6 @@ def main(prepare=lambda common: None):
     count_faults = bool(os.getenv("I48_FAULTS"))
 
     conversions = []
-    run = lambda inputs: session.run(["pred"], inputs)[0]
     if os.getenv("I48_ORTVALUE"):
         run = convert(lambda inputs: session.run_with_ort_values(
             ["pred"], {key: ort.OrtValue.ortvalue_from_numpy(value) for key, value in inputs.items()}),
@@ -193,8 +213,7 @@ def main(prepare=lambda common: None):
     event("done")
     mask = (state["mask"].astype("uint8") * 255).tobytes()
     event("mask", sha256=hashlib.sha256(mask).hexdigest())
-    if profile:
-        session.end_profiling()
+    finish()
     if output := os.getenv("I35_MASK"):
         Path(output).with_suffix(".f32").write_bytes(state["prediction"].tobytes())
         Path(output).write_bytes(mask)

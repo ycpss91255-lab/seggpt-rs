@@ -1,4 +1,5 @@
 from pathlib import Path
+import struct
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -18,6 +19,20 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(audit.mapped(maps), [
             "/opt/ort/libonnxruntime_providers_cuda.so", "/usr/lib/libcudnn_ops.so.9.14.0",
             "/x/onnxruntime_pybind11_state.so"])
+
+    def test_build_id_is_read_from_the_elf_note(self):
+        note = struct.pack("<III", 4, 20, 3) + b"GNU\0" + bytes(range(20))
+        with TemporaryDirectory() as root:
+            library = Path(root) / "lib.so"
+            library.write_bytes(b"\x7fELF" + b"\0" * 99 + note + b"rest")
+            self.assertEqual(audit.build_id(library), bytes(range(20)).hex())
+            library.write_bytes(b"\x7fELF" + b"\0" * 99)
+            self.assertIsNone(audit.build_id(library))
+
+    def test_shared_objects_include_every_mapped_library_once(self):
+        maps = ("1-2 r-xp 0 00:01 7 /usr/lib/libc.so.6\n2-3 r--p 0 00:01 7 /usr/lib/libc.so.6\n"
+                "3-4 r-xp 0 00:01 8 /x/core.abi3.so\n4-5 r--p 0 00:01 9 /m/model.onnx\n")
+        self.assertEqual(audit.shared_objects(maps), ["/usr/lib/libc.so.6", "/x/core.abi3.so"])
 
     def test_profile_counts_node_providers_and_rejects_missing_evidence(self):
         events = [{"cat": "Node", "name": "a_kernel_time", "dur": 5, "args": {"provider": "CUDAExecutionProvider"}},

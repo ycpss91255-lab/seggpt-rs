@@ -1,0 +1,87 @@
+"""以 ctypes 呼叫 Rust 使用的同一份 libonnxruntime.so，用來分離 ORT 核心檔案與語言的影響。"""
+
+import ctypes
+import os
+from ctypes import POINTER, byref, c_char_p, c_int, c_int64, c_size_t, c_void_p
+
+
+API_VERSION = 24
+# OrtApi 函式表只會往後增加，既有函式的位置固定。
+API = {
+    "GetErrorMessage": 2, "CreateEnv": 3, "CreateSession": 7, "Run": 9, "CreateSessionOptions": 10,
+    "CreateTensorWithDataAsOrtValue": 49, "GetTensorMutableData": 51, "CreateCpuMemoryInfo": 69,
+    "ReleaseStatus": 93, "ReleaseValue": 96, "AddSessionConfigEntry": 130,
+    "AppendTensorRT": 170, "CreateTensorRTOptions": 171, "UpdateTensorRTOptions": 172,
+    "AppendCUDA": 204, "CreateCUDAOptions": 205, "UpdateCUDAOptions": 206,
+}
+OUTPUT_SHAPE = (1, 3, 448, 448)
+
+
+def pairs(options):
+    strings = c_char_p * len(options)
+    return (strings(*(key.encode() for key in options)),
+            strings(*(value.encode() for value in options.values())), len(options))
+
+
+def check(function, status):
+    if status:
+        message = ctypes.string_at(function(API["GetErrorMessage"], c_void_p)(status)).decode()
+        function(API["ReleaseStatus"], None)(status)
+        raise RuntimeError(message)
+
+
+class Session:
+    """只實作量測所需的 CUDA／TensorRT session，輸入輸出與 InferenceSession 相同。"""
+
+    def __init__(self, model, providers):
+        library = ctypes.CDLL(os.environ["ORT_DYLIB_PATH"])
+        library.OrtGetApiBase.restype = POINTER(c_void_p)
+        get_api = ctypes.CFUNCTYPE(c_void_p, ctypes.c_uint32)(library.OrtGetApiBase()[0])
+        self.table = ctypes.cast(get_api(API_VERSION), POINTER(c_void_p))
+        self.functions = {}
+        self.environment, self.options, self.memory, self.session = (c_void_p() for _ in range(4))
+        self.call("CreateEnv", c_int(2), b"capi", byref(self.environment))
+        self.call("CreateSessionOptions", byref(self.options))
+        self.call("AddSessionConfigEntry", self.options, b"session.disable_cpu_ep_fallback", b"1")
+        for provider, settings in providers:
+            name = {"CUDAExecutionProvider": "CUDA", "TensorrtExecutionProvider": "TensorRT"}[provider]
+            values = c_void_p()
+            self.call(f"Create{name}Options", byref(values))
+            self.call(f"Update{name}Options", values, *pairs(settings)[:2], c_size_t(len(settings)))
+            self.call(f"Append{name}", self.options, values)
+        self.call("CreateSession", self.environment, os.fsencode(model), self.options, byref(self.session))
+        # OrtArenaAllocator、OrtMemTypeDefault。
+        self.call("CreateCpuMemoryInfo", c_int(1), c_int(0), byref(self.memory))
+
+    def function(self, index, result=c_void_p):
+        if index not in self.functions:
+            value = ctypes.CFUNCTYPE(result)(self.table[index])
+            value.argtypes = None
+            self.functions[index] = value
+        return self.functions[index]
+
+    def call(self, name, *arguments):
+        check(self.function, self.function(API[name])(*arguments))
+
+    def run(self, inputs):
+        import numpy as np
+
+        names = (c_char_p * len(inputs))(*(name.encode() for name in inputs))
+        values = (c_void_p * len(inputs))()
+        output = c_void_p()
+        for index, array in enumerate(inputs.values()):
+            shape = (c_int64 * array.ndim)(*array.shape)
+            self.call("CreateTensorWithDataAsOrtValue", self.memory, c_void_p(array.ctypes.data),
+                      c_size_t(array.nbytes), shape, c_size_t(array.ndim), c_int(1),
+                      byref(values, index * ctypes.sizeof(c_void_p)))
+        self.call("Run", self.session, None, names, values, c_size_t(len(inputs)),
+                  (c_char_p * 1)(b"pred"), c_size_t(1), byref(output))
+        data = c_void_p()
+        self.call("GetTensorMutableData", output, byref(data))
+        # 複製後即可釋放 OrtValue，與 InferenceSession 回傳獨立陣列的語意相同。
+        size = int(np.prod(OUTPUT_SHAPE))
+        result = np.ctypeslib.as_array(ctypes.cast(data, POINTER(ctypes.c_float)), (size,))
+        result = result.reshape(OUTPUT_SHAPE).copy()
+        for value in (*values, output):
+            self.function(API["ReleaseValue"], None)(c_void_p(value) if isinstance(value, int) else value)
+        return result

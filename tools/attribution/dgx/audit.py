@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import hashlib
 from pathlib import Path
 import re
+import struct
 
 
 LIBRARY = re.compile(r"(?:lib(?:onnxruntime|nvinfer|nvonnxparser|cuda|cublas|cudnn|cufft|nvrtc|nvJitLink)"
@@ -21,6 +22,20 @@ def mapped(maps):
     paths = {fields[5] for line in maps.splitlines()
              if len(fields := line.split(maxsplit=5)) == 6 and LIBRARY.fullmatch(Path(fields[5]).name)}
     return sorted(paths)
+
+
+def build_id(path):
+    """由 ELF 的 GNU note 取出 build-id，沒有時回傳 None。"""
+    header = struct.pack("<III", 4, 20, 3) + b"GNU\0"
+    with open(path, "rb") as library:
+        _, found, rest = library.read(1 << 20).partition(header)
+    return rest[:20].hex() if found else None
+
+
+def shared_objects(maps):
+    """程序映射的所有共用函式庫，供檢查檔案快取。"""
+    paths = {fields[5] for line in maps.splitlines() if len(fields := line.split(maxsplit=5)) == 6}
+    return sorted(path for path in paths if re.search(r"\.so(\.[\w.-]+)?$", path))
 
 
 def libraries(pid):

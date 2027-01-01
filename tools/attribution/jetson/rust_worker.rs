@@ -127,6 +127,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     let mut ready = json!({"pid": std::process::id()});
     if audit {
         ready["provider_options"] = effective::provider_options();
+        ready["build_info"] = json!(effective::build_info());
     }
     event("ready", ready)?;
 
