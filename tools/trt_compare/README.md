@@ -23,6 +23,8 @@ python3 -B -m tools.trt_compare.public_data <jetson-workspace>/i47/raw data.tar.
 
 - 每輪兩個版本都跑，偶數輪對調先後。已有 `result.json` 的格子會略過，中斷後可直接重跑。
 - 每輪都先取得 `<jetson-workspace>/cache/measure.lock`，結束即釋放。
+- 彙整的 `groups` 各欄是該組各格的 `average`／`min`／`max`。`tj_max_c` 先取每格的 Tj 最高值，所以整組的最高溫度是 `tj_max_c.max`，`tj_max_c.average` 則是各格最高值的平均。
+- 延遲取 `trtexec` 的 `latencyMs`，也就是 H2D、compute、D2H 三段相加。
 - 兩版旗標的對齊方式寫在 `protocol.py`。
 
 測試：
