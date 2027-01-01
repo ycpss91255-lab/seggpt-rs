@@ -1,11 +1,7 @@
 """TensorRT 10 與 11 的比較順序，以及兩版對齊後的 trtexec 旗標。"""
 
-IMAGES = {
-    "trt10": "nvcr.io/nvidia/tensorrt@sha256:"
-             "c8b988f569903dd76f316d0ced022cf9668b788161264123f9d18657061d3e42",
-    "trt11": "nvcr.io/nvidia/tensorrt@sha256:"
-             "5dc4ec725eef8a76c32358f3a5b2de11c474402973c4abf9554cf233d002b704",
-}
+# 由 images.py 建置：同一基底，只差 TensorRT 10.16.1 與 11.4.0。
+IMAGES = {"trt10": "seggpt-jetson:i47-trt10", "trt11": "seggpt-jetson:i47-trt11"}
 VERSIONS = tuple(IMAGES)
 # trtexec 11 預設強型別、spin-wait、CUDA Graph，並略過資料傳輸；10 的預設相反。
 BUILD_FLAGS = {"trt10": ["--stronglyTyped"], "trt11": []}
