@@ -98,3 +98,27 @@ class SummaryTest(unittest.TestCase):
         self.assertAlmostEqual(result["first"]["end_to_end_ms.p50"], 107.05)
         self.assertAlmostEqual(result["last"]["end_to_end_ms.p50"], 155)
         self.assertEqual(result["last"]["sm_mhz.median"], 1460)
+
+    def test_long_tail_counts_inferences_and_individual_collections(self):
+        result = process(0, mode="long")
+        samples = [dict(result["events"][2], preprocess_ms=i, gc=[]) for i in reversed(range(1000))]
+        result["events"][2:-1] = samples
+        samples[9]["gc"] = [[0, 1], [2, 3]]
+        samples[10]["gc"] = [[1, 2]]
+        row = summary.metrics(result, GPU, [], set())
+        self.assertAlmostEqual(row.get("end_to_end_ms.p99.9", 0), 1099.001)
+        self.assertEqual(row["end_to_end_ms.max"], 1100)
+        self.assertEqual((row["gc.samples"], row["gc.ms_total"], row["gc.ms_max"], row["gc.slowest_1pct"]),
+                         (2, 6, 3, 0.1))
+
+    def test_long_tail_distinguishes_missing_gc_from_no_collections(self):
+        result = process(0, "rust", mode="long")
+        row = summary.metrics(result, GPU, [], set())
+        self.assertEqual(row.get("end_to_end_ms.max"), 114)
+        self.assertFalse(any(key.startswith("gc.") for key in row))
+        for sample in summary.split(result)[0]:
+            sample["gc"] = []
+        row = summary.metrics(result, GPU, [], set())
+        self.assertEqual(row["gc.ms_max"], 0)
+        result["cell"]["mode"] = "warm"
+        self.assertEqual(summary.metrics(result, GPU, [], set()), summary.metrics(process(0), GPU, [], set()))

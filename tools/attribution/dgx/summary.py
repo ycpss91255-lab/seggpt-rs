@@ -3,7 +3,7 @@
 import argparse
 from collections import defaultdict
 import json
-from math import sqrt
+from math import ceil, sqrt
 from pathlib import Path
 from statistics import mean, median, stdev
 
@@ -73,6 +73,18 @@ def metrics(result, gpu, system, big_cores):
             row.update({f"stage_ms.{name}": 1000 * (event["time"] - previous), f"rss_kib.{name}": event["VmRSS"],
                         f"anon_kib.{name}": event["RssAnon"]})
             previous = event["time"]
+    if result["cell"]["mode"] == "long":
+        totals = [sum(sample[phase] for phase in PHASES) for sample in samples]
+        order = sorted(range(len(samples)), key=totals.__getitem__)
+        row["end_to_end_ms.p99.9"] = percentile([totals[i] for i in order], 0.999)
+        row["end_to_end_ms.max"] = totals[order[-1]]
+        if "gc" in samples[0]:
+            durations = [ms for sample in samples for _, ms in sample["gc"]]
+            slowest = order[-ceil(len(samples) / 100):]
+            row["gc.samples"] = sum(bool(sample["gc"]) for sample in samples)
+            row["gc.ms_total"] = sum(durations)
+            row["gc.ms_max"] = max(durations, default=0)
+            row["gc.slowest_1pct"] = mean(bool(samples[i]["gc"]) for i in slowest)
     if "convert_ms" in samples[0]:
         row["convert_ms.p50"] = median(sample["convert_ms"] for sample in samples)
     if result["cell"]["mode"] == "cold":
