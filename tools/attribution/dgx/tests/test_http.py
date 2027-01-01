@@ -1,3 +1,4 @@
+import socket
 import threading
 import time
 import unittest
@@ -7,6 +8,8 @@ from tools.attribution.dgx import http_load, http_runner, http_service
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         time.sleep(0.15)
@@ -74,6 +77,26 @@ class BusyHandler(Handler):
         self.end_headers()
 
 
+class EarlyRejectHandler(BusyHandler):
+    """與 Rust 服務相同，拒絕時不讀取請求內容。"""
+    rejections = 2
+
+    def handle_expect_100(self):
+        return True
+
+    def do_POST(self):
+        if EarlyRejectHandler.rejections > 0:
+            EarlyRejectHandler.rejections -= 1
+            self.close_connection = True
+            self.send_response(429)
+        else:
+            self.send_response_only(100)
+            self.end_headers()
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+        self.end_headers()
+
+
 class AdmissionTests(unittest.TestCase):
     def serve(self, server):
         self.addCleanup(server.server_close)
@@ -87,6 +110,35 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual([row["attempts"] for row in rows[:2]], [3, 1])
         self.assertEqual({row["status"] for row in rows}, {200})
         self.assertGreaterEqual(rows[0]["latency_ms"], 2000 * http_load.BACKOFF)
+
+    def test_closed_loop_sees_a_rejection_sent_before_the_body_is_read(self):
+        url = self.serve(ThreadingHTTPServer(("127.0.0.1", 0), EarlyRejectHandler))
+        rows = http_load.run(url, bytes(16 * 1024**2), rate=None, duration=1, parallel=1, timeout=2)
+        self.assertEqual([(row["status"], row["attempts"]) for row in rows[:2]], [(200, 3), (200, 1)])
+
+    def test_python_service_rejects_before_asking_for_the_body(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def infer(*_):
+            entered.set()
+            release.wait(5)
+            return {"mask": [True]}
+
+        server = http_service.server(0, 1, infer)
+        url = self.serve(server)
+        body = http_load.multipart(b"t", [b"r"], [b"m"])
+        threading.Thread(target=http_load.run, args=(url, body), daemon=True,
+                         kwargs=dict(rate=1, duration=1, parallel=1, timeout=5)).start()
+        self.assertTrue(entered.wait(5))
+        with socket.create_connection(server.server_address, timeout=1) as client:
+            client.sendall(b"POST /infer HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n"
+                           b"Expect: 100-continue\r\n\r\n")
+            try:
+                reply = client.recv(64)
+            except TimeoutError:
+                reply = b""
+        self.assertIn(b" 429 ", reply)
 
     def test_python_service_rejects_a_second_inference_like_rust(self):
         seen = []

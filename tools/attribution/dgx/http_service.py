@@ -27,6 +27,12 @@ def server(port, n, infer):
     admission = Lock()
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def handle_expect_100(self):
+            # 由 do_POST 取得准入後才索取內容。
+            return True
+
         def respond(self, status, result):
             body = json.dumps(result, separators=(",", ":")).encode()
             self.send_response(status)
@@ -45,22 +51,23 @@ def server(port, n, infer):
             if self.path != "/infer":
                 self.respond(404, {"error": "路由不存在"})
                 return
-            admitted = admission.acquire(blocking=False)
+            if not admission.acquire(blocking=False):
+                self.close_connection = True
+                self.respond(429, {"error": "服務忙碌，請稍後重試"})
+                return
             try:
+                if self.headers.get("Expect", "").lower() == "100-continue":
+                    self.send_response_only(100)
+                    self.end_headers()
                 length = int(self.headers["Content-Length"])
                 if not 0 < length <= BODY_LIMIT:
                     raise ValueError("請求長度超出限制")
-                body = self.rfile.read(length)
-                if not admitted:
-                    self.respond(429, {"error": "服務忙碌，請稍後重試"})
-                    return
-                result = infer(*parse(self.headers["Content-Type"], body, n))
+                result = infer(*parse(self.headers["Content-Type"], self.rfile.read(length), n))
             except (KeyError, TypeError, ValueError):
                 self.respond(400, {"error": "請求格式不符"})
                 return
             finally:
-                if admitted:
-                    admission.release()
+                admission.release()
             self.respond(200, result)
 
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)

@@ -4,9 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 from pathlib import Path
+import socket
 from time import monotonic, sleep
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 
 BOUNDARY = "seggpt-i48"
 BACKOFF = 0.005
@@ -21,6 +21,29 @@ def multipart(target, refs, masks):
         '\r\nContent-Type: image/png\r\n\r\n'.encode() + value + b"\r\n"
         for name, value in fields
     ) + f"--{BOUNDARY}--\r\n".encode()
+
+
+def read_head(stream):
+    status = int(stream.readline().split(None, 2)[1])
+    while stream.readline().strip():
+        pass
+    return status
+
+
+def post(url, body, timeout):
+    """先等服務准入再送內容，讓忙碌時的 429 不受未讀內容造成的連線重設影響。"""
+    target = urlsplit(url)
+    head = (f"POST {target.path} HTTP/1.1\r\nHost: {target.netloc}\r\nContent-Type: {CONTENT_TYPE}\r\n"
+            f"Content-Length: {len(body)}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")
+    with socket.create_connection((target.hostname, target.port), timeout) as connection, \
+            connection.makefile("rb") as stream:
+        connection.sendall(head.encode())
+        status = read_head(stream)
+        if status == 100:
+            connection.sendall(body)
+            status = read_head(stream)
+        stream.read()
+    return status
 
 
 def summarize(rows, duration):
@@ -49,18 +72,14 @@ def run(url, body, *, rate=None, duration, parallel, timeout):
     pending = set()
 
     def send(second):
-        payload = Request(url, data=body, headers={"Content-Type": CONTENT_TYPE})
         sent = monotonic()
         row = {"second": second, "dispatch_second": sent - start}
         try:
-            with urlopen(payload, timeout=timeout) as response:
-                response.read()
-                row["status"] = response.status
-        except HTTPError as error:
-            row["status"] = error.code
-            error.close()
-        except (URLError, OSError) as error:
-            row["status"] = "timeout" if isinstance(getattr(error, "reason", error), TimeoutError) else "transport-error"
+            row["status"] = post(url, body, timeout)
+        except TimeoutError:
+            row["status"] = "timeout"
+        except (OSError, IndexError, ValueError):
+            row["status"] = "transport-error"
         finished = monotonic()
         row["completed_second"] = finished - start
         row["latency_ms"] = 1000 * (finished - sent)
