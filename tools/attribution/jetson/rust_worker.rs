@@ -48,6 +48,12 @@ fn minor_faults() -> i64 {
 }
 
 pub(super) fn run(args: Vec<String>) -> Result<()> {
+    if let [flag, path] = args.as_slice() {
+        if flag == "--png" {
+            println!("{}", json!(decode_png(&fs::read(path)?)?));
+            return Ok(());
+        }
+    }
     let [provider, prompts, mode, model] = args.as_slice() else {
         return Err("用法：--i35-worker EP N MODE MODEL".into());
     };
@@ -227,4 +233,30 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         session.end_profiling()?;
     }
     Ok(())
+}
+
+fn decode_png(data: &[u8]) -> Result<Vec<f64>> {
+    let mut times = Vec::with_capacity(31);
+    for _ in 0..31 {
+        let start = Instant::now();
+        let rgb = image::load_from_memory_with_format(data, image::ImageFormat::Png)?.into_rgb8();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        drop(rgb);
+    }
+    Ok(times)
+}
+
+#[cfg(test)]
+mod png_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_png_thirty_one_times() {
+        let mut data = io::Cursor::new(Vec::new());
+        RgbImage::new(7, 3)
+            .write_to(&mut data, image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(decode_png(data.get_ref()).unwrap().len(), 31);
+        assert!(decode_png(b"").is_err());
+    }
 }
