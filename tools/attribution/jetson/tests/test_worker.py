@@ -90,3 +90,22 @@ class PostprocessVariantTest(unittest.TestCase):
         for shape in ((480, 854, 3), (480, 854, 3), (720, 1280, 3)):
             pred = rng.normal(0, 1.2, (1, 3, 448, 448)).astype(np.float32)
             self.assertTrue(np.array_equal(post(pred, shape), common.postprocess(pred, shape)))
+
+
+class PrewarmTest(unittest.TestCase):
+    def test_prewarm_control(self):
+        with patch.dict("os.environ", {"I35_CPU_PREWARM_MS": "50"}):
+            self.assertEqual(worker.controls().get("cpu_prewarm_ms"), 50)
+        for invalid in ("-1", "+1", " ", "", "1.5", "4294967296"):
+            with patch.dict("os.environ", {"I35_CPU_PREWARM_MS": invalid}), self.assertRaises(ValueError):
+                worker.controls()
+
+    def test_prewarm_before_timing(self):
+        self.assertTrue(hasattr(worker, "prewarm"))
+        with patch.object(worker, "cpu_state", return_value={"cpu": 4, "cpu_khz": 100}) as state, \
+                patch.object(worker, "perf_counter", side_effect=[1, 1.04, 1.06]) as clock:
+            self.assertEqual(worker.prewarm(50), {"cpu": 4, "cpu_khz": 100})
+            state.assert_called_once()
+            self.assertEqual(clock.call_count, 3)
+        source = worker.Path(worker.__file__).read_text().split("def infer():")[-1]
+        self.assertLess(source.index("prewarm("), source.index("times = [perf_counter()]"))

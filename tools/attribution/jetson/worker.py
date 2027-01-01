@@ -38,6 +38,14 @@ def cpu_state(stat=Path("/proc/self/stat"), cpus=CPU_ROOT, emc=EMC):
             "emc_hz": read_int(emc)}
 
 
+def prewarm(ms):
+    state = cpu_state()
+    deadline = perf_counter() + ms / 1000
+    while perf_counter() < deadline:
+        pass
+    return state
+
+
 def controls():
     """單一變因的對照開關：cv2 執行緒數（只影響 Python）與 IOBinding（兩端）。"""
     threads = os.environ.get("I35_CV2_THREADS")
@@ -53,7 +61,10 @@ def controls():
     postprocess = os.environ.get("I35_PY_POSTPROCESS", "baseline")
     if postprocess not in ("baseline", "cached"):
         raise ValueError(f"I35_PY_POSTPROCESS 不支援：{postprocess!r}")
-    return {"cv2_threads": int(threads) if threads else None, "iobinding": binding == "1",
+    raw = os.environ.get("I35_CPU_PREWARM_MS", "0")
+    if not raw.isascii() or not raw.isdecimal() or int(raw) > 0xffffffff:
+        raise ValueError("I35_CPU_PREWARM_MS 須為非負的 32 位元整數")
+    return {**({"cpu_prewarm_ms": int(raw)} if int(raw) else {}), "cv2_threads": int(threads) if threads else None, "iobinding": binding == "1",
             "preprocess": preprocess, "postprocess": postprocess}
 
 
@@ -208,7 +219,10 @@ def main():
     binding = session.io_binding() if control["iobinding"] else None
     checked = {}
 
+    ms = control.get("cpu_prewarm_ms", 0)
+
     def infer():
+        initial = prewarm(ms) if ms else None
         before = cpu_state()
         times = [perf_counter()]
         inputs = preprocess(*images)
@@ -241,6 +255,8 @@ def main():
         if mode == "long":
             row["inference_windows_s"] = inference_windows(times, prepared)
         row["preprocess_ms"] = (prepared - times[0]) * 1000
+        if initial is not None:
+            row.update(prewarm_cpu=initial["cpu"], prewarm_cpu_khz=initial["cpu_khz"])
         row.update({f"pre_{key}": value for key, value in before.items()})
         row.update({f"post_{key}": value for key, value in after.items()})
         return row

@@ -53,6 +53,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     let [provider, prompts, mode, model] = args.as_slice() else {
         return Err("用法：--i35-worker EP N MODE MODEL".into());
     };
+    let ms = prewarm_ms(&std::env::var("I35_CPU_PREWARM_MS").unwrap_or_else(|_| "0".into()))?;
     let n: usize = prompts.parse()?;
     if !PROMPT_COUNTS.contains(&n) {
         return Err("N 必須為 1、2、4 或 8".into());
@@ -111,6 +112,10 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
             Vec::new()
         }
     };
+    let mut controls = json!({"iobinding": binding_enabled});
+    if ms != 0 {
+        controls["cpu_prewarm_ms"] = json!(ms);
+    }
     event(
         "ready",
         json!({
@@ -118,7 +123,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
             "ort_build_info": ort::info(),
             "rustc": option_env!("SEGGPT_RUSTC_VERSION").unwrap_or("unrecorded"),
             "affinity": affinity,
-            "controls": {"iobinding": binding_enabled},
+            "controls": controls,
         }),
     )?;
 
@@ -126,6 +131,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     let shape = [n, 3, SIDE * 2, SIDE];
     let mut last_mask = Vec::new();
     let mut infer = || -> Result<Value> {
+        let initial = prewarm(ms);
         let before = telemetry::current_cpu_state();
         let start = Instant::now();
         let prepared = Prepared::new(&case);
@@ -162,13 +168,18 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
             case.target.height() as usize,
         );
         let done = Instant::now();
-        Ok(json!({
+        let mut row = json!({
             "pre_cpu": before["cpu"], "pre_cpu_khz": before["cpu_khz"], "pre_emc_hz": before["emc_hz"],
             "post_cpu": after["cpu"], "post_cpu_khz": after["cpu_khz"], "post_emc_hz": after["emc_hz"],
             "preprocess_ms": (prepared_at - start).as_secs_f64() * 1000.0,
             "session_ms": (post - run).as_secs_f64() * 1000.0,
             "postprocess_ms": (done - post).as_secs_f64() * 1000.0,
-        }))
+        });
+        if let Some(state) = initial {
+            row["prewarm_cpu"] = state["cpu"].clone();
+            row["prewarm_cpu_khz"] = state["cpu_khz"].clone();
+        }
+        Ok(row)
     };
     for _ in 0..warmup {
         infer()?;
@@ -189,6 +200,45 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         session.end_profiling()?;
     }
     Ok(())
+}
+
+fn prewarm_ms(raw: &str) -> Result<u32> {
+    if !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("I35_CPU_PREWARM_MS 須為非負整數".into());
+    }
+    Ok(raw.parse()?)
+}
+
+fn prewarm(ms: u32) -> Option<Value> {
+    if ms == 0 {
+        return None;
+    }
+    let state = telemetry::current_cpu_state();
+    let duration = Duration::from_millis(ms.into());
+    let start = Instant::now();
+    while start.elapsed() < duration {
+        std::hint::spin_loop();
+    }
+    Some(state)
+}
+
+#[test]
+fn prewarm_validates_milliseconds() {
+    assert_eq!(prewarm_ms("0").unwrap(), 0);
+    assert_eq!(prewarm_ms("50").unwrap(), 50);
+    for invalid in ["-1", "+1", " ", "", "1.5", "4294967296"] {
+        assert!(prewarm_ms(invalid).is_err());
+    }
+}
+
+#[test]
+fn prewarm_records_cpu_before_spin() {
+    assert!(prewarm(0).is_none());
+    let start = Instant::now();
+    let state = prewarm(1).expect("缺少忙等前的 CPU 狀態");
+    assert!(start.elapsed() >= Duration::from_millis(1));
+    assert!(state.get("cpu").is_some());
+    assert!(state.get("cpu_khz").is_some());
 }
 
 #[cfg(test)]
