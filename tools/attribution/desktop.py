@@ -402,12 +402,10 @@ def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0, check=None):
 
 @contextmanager
 def jetson_lock(nonblocking):
+    # 其他組在輪與輪之間只讓出數秒，輪詢會一直錯過；一律阻塞等待。
+    del nonblocking
     with jetson_host.LOCK.open("a") as lock_file:
-        try:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
-        except BlockingIOError:
-            yield False
-            return
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
         jetson_host.write_owner(3600)
         try:
             yield True

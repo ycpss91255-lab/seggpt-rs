@@ -109,6 +109,22 @@ class JetsonHostTest(unittest.TestCase):
                     self.assertIn("expected_end=", owner)
                 self.assertEqual(lock.with_name("measure.owner").read_text(), "")
 
+    def test_shared_lock_blocks_instead_of_polling_so_short_gaps_are_not_missed(self):
+        import fcntl
+        from threading import Thread
+        from time import sleep as pause
+
+        with tempfile.TemporaryDirectory() as temp:
+            lock = Path(temp) / "measure.lock"
+            holder = lock.open("a")
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            Thread(target=lambda: (pause(.3), fcntl.flock(holder, fcntl.LOCK_UN))).start()
+            with (jetson(), patch.object(jetson_host, "LOCK", lock),
+                  patch.object(jetson_host, "OWNER", lock.with_name("measure.owner"))):
+                with desktop.desktop_lock(nonblocking=True) as acquired:
+                    self.assertTrue(acquired)
+            holder.close()
+
     def test_gpu_monitor_keeps_raw_tegrastats_and_devfreq_samples(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
