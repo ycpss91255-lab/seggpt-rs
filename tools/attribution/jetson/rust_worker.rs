@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "counts.rs"]
 mod counts;
+#[path = "telemetry.rs"]
+mod telemetry;
 
 fn event(name: &str, mut fields: Value) -> Result<()> {
     if matches!(name, "ready" | "done") {
@@ -46,20 +48,13 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         &json!({"id": "sweep", "target": first["target"], "refs": vec![reference; n]}),
     )?;
 
-    let environment = ort::init().build()?;
-    let mut cuda = cuda_provider(false, n);
-    if n == 8 {
-        if let Some(limit) = std::env::var_os("I35_N8_ARENA_BYTES") {
-            let bytes = limit
-                .to_str()
-                .ok_or("N=8 CUDA arena 上限不是有效文字")?
-                .parse()?;
-            if bytes == 0 {
-                return Err("N=8 CUDA arena 上限必須大於零".into());
-            }
-            cuda = cuda.with_memory_limit(bytes);
-        }
+    // 與 Python worker 共用 SEGGPT_N8_ARENA_BYTES（cuda_provider 讀取）；舊名稱只有一端讀過，直接拒絕。
+    if std::env::var_os("I35_N8_ARENA_BYTES").is_some() {
+        return Err("I35_N8_ARENA_BYTES 已改名為 SEGGPT_N8_ARENA_BYTES，兩端共用".into());
     }
+    let binding_enabled = telemetry::iobinding(std::env::var("I35_IOBINDING").ok().as_deref())?;
+    let environment = ort::init().build()?;
+    let cuda = cuda_provider(false, n);
     let mut providers = vec![cuda.build().error_on_failure()];
     match provider.as_str() {
         "cuda" => {}
@@ -85,17 +80,55 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     }
     let mut session = builder.commit_from_file(model)?;
     MemoryExperiment::Trim.after_load()?;
-    event("ready", json!({"pid": std::process::id()}))?;
+    let affinity: Vec<usize> = {
+        // SAFETY: cpu_set_t 以零初始化，sched_getaffinity 只寫入這個結構。
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::cpu_set_t>();
+        if unsafe { libc::sched_getaffinity(0, size, &mut set) } == 0 {
+            (0..libc::CPU_SETSIZE as usize)
+                .filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) })
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    event(
+        "ready",
+        json!({
+            "pid": std::process::id(),
+            "ort_build_info": ort::info(),
+            "rustc": option_env!("SEGGPT_RUSTC_VERSION").unwrap_or("unrecorded"),
+            "affinity": affinity,
+            "controls": {"iobinding": binding_enabled},
+        }),
+    )?;
 
     let shape = [n, 3, SIDE * 2, SIDE];
     let mut last_mask = Vec::new();
     let mut infer = || -> Result<Value> {
+        let before = telemetry::current_cpu_state();
         let start = Instant::now();
         let prepared = Prepared::new(&case);
         let images = TensorRef::from_array_view((shape, prepared.images.as_slice()))?;
         let masks = TensorRef::from_array_view((shape, prepared.labels.as_slice()))?;
+        let mut binding = if binding_enabled {
+            // IOBinding：輸入綁定算前處理，session 只含 ORT 執行，與 Python IOBinding 相同邊界。
+            let mut binding = session.create_binding()?;
+            binding.bind_input("images", &images)?;
+            binding.bind_input("masks", &masks)?;
+            binding.bind_output_to_device("pred", &ort::memory::MemoryInfo::default())?;
+            Some(binding)
+        } else {
+            None
+        };
+        let prepared_at = Instant::now();
+        // 讀頻率放在兩個計時窗之間，不計入任何階段。
+        let after = telemetry::current_cpu_state();
         let run = Instant::now();
-        let outputs = session.run(ort::inputs!["images" => images, "masks" => masks])?;
+        let outputs = match binding.as_mut() {
+            Some(binding) => session.run_binding(binding)?,
+            None => session.run(ort::inputs!["images" => images, "masks" => masks])?,
+        };
         let post = Instant::now();
         let (pred_shape, pred) = outputs["pred"].try_extract_tensor::<f32>()?;
         if pred_shape[..] != [1, 3, SIDE as i64, SIDE as i64] {
@@ -110,7 +143,9 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         );
         let done = Instant::now();
         Ok(json!({
-            "preprocess_ms": (run - start).as_secs_f64() * 1000.0,
+            "pre_cpu": before["cpu"], "pre_cpu_khz": before["cpu_khz"], "pre_emc_hz": before["emc_hz"],
+            "post_cpu": after["cpu"], "post_cpu_khz": after["cpu_khz"], "post_emc_hz": after["emc_hz"],
+            "preprocess_ms": (prepared_at - start).as_secs_f64() * 1000.0,
             "session_ms": (post - run).as_secs_f64() * 1000.0,
             "postprocess_ms": (done - post).as_secs_f64() * 1000.0,
         }))

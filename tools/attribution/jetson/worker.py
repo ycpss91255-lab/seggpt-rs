@@ -10,15 +10,91 @@ from time import perf_counter, time
 from tools.attribution.jetson import protocol
 
 
+CPU_ROOT = Path("/sys/devices/system/cpu")
+EMC = Path("/sys/class/devfreq/bwmgr/cur_freq")
+
+
+def n8_arena_bytes():
+    """與 Rust（onnx::n8_arena_bytes）同一個變數與預設值。"""
+    if "I35_N8_ARENA_BYTES" in os.environ:
+        raise ValueError("I35_N8_ARENA_BYTES 已改名為 SEGGPT_N8_ARENA_BYTES，兩端共用")
+    value = os.environ.get("SEGGPT_N8_ARENA_BYTES", str(15 * 1024**3))
+    if not value.isdigit() or int(value) <= 0:
+        raise ValueError(f"SEGGPT_N8_ARENA_BYTES 須為正整數：{value!r}")
+    return int(value)
+
+
+def read_int(path):
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def cpu_state(stat=Path("/proc/self/stat"), cpus=CPU_ROOT, emc=EMC):
+    """目前執行的核心（/proc/self/stat 第 39 欄）、該核心 cpufreq 與 EMC 頻率；讀不到記為 None。"""
+    core = int(stat.read_text().rsplit(")", 1)[1].split()[36])
+    return {"cpu": core, "cpu_khz": read_int(cpus / f"cpu{core}/cpufreq/scaling_cur_freq"),
+            "emc_hz": read_int(emc)}
+
+
+def controls():
+    """單一變因的對照開關：cv2 執行緒數（只影響 Python）與 IOBinding（兩端）。"""
+    threads = os.environ.get("I35_CV2_THREADS")
+    if threads is not None and (not threads.isdigit() or int(threads) < 1):
+        raise ValueError(f"I35_CV2_THREADS 須為正整數：{threads!r}")
+    binding = os.environ.get("I35_IOBINDING", "0")
+    if binding not in ("0", "1"):
+        raise ValueError(f"I35_IOBINDING 須為 0 或 1：{binding!r}")
+    # A2：Python 寫法消融。前處理變體取自 round2_ablation，後處理變體快取索引並就地運算。
+    preprocess = os.environ.get("I35_PY_PREPROCESS", "baseline")
+    if preprocess not in ("baseline", "preallocated", "blob"):
+        raise ValueError(f"I35_PY_PREPROCESS 不支援：{preprocess!r}")
+    postprocess = os.environ.get("I35_PY_POSTPROCESS", "baseline")
+    if postprocess not in ("baseline", "cached"):
+        raise ValueError(f"I35_PY_POSTPROCESS 不支援：{postprocess!r}")
+    return {"cv2_threads": int(threads) if threads else None, "iobinding": binding == "1",
+            "preprocess": preprocess, "postprocess": postprocess}
+
+
+def cached_postprocess(common):
+    """與 common.postprocess 逐位元相同：同樣的運算順序，改為就地運算並快取最近鄰索引。"""
+    import numpy as np
+
+    std = common.STD[:, None, None]
+    mean = common.MEAN[:, None, None]
+    indices = {}
+    buffer = {}
+
+    def postprocess(pred, shape):
+        source = pred[0]
+        work = buffer.get(source.shape)
+        if work is None:
+            work = buffer[source.shape] = np.empty(source.shape, dtype=np.result_type(source, std))
+        np.multiply(source, std, out=work)
+        np.add(work, mean, out=work)
+        np.multiply(work, 255, out=work)
+        np.clip(work, 0, 255, out=work)
+        rgb = work.astype(np.uint8)
+        height, width = rgb.shape[1:]
+        key = (shape[0], shape[1], height, width)
+        if key not in indices:
+            y, x = (np.minimum((np.arange(size, dtype=np.float32) *
+                                (np.float32(src) / np.float32(size))).astype(np.intp), src - 1)
+                    for size, src in zip(shape[:2], (height, width)))
+            indices[key] = (y[:, None], x)
+        y, x = indices[key]
+        return rgb.sum(axis=0)[y, x] > 255
+
+    return postprocess
+
+
 def providers(ep, n):
     cuda = {"use_tf32": "0"}
     if n >= 4:
         cuda.update(arena_extend_strategy="kSameAsRequested", cudnn_conv_algo_search="HEURISTIC")
     if n == 8:
-        limit = int(os.getenv("I35_N8_ARENA_BYTES", str(15 * 1024**3)))
-        if limit <= 0:
-            raise ValueError("N=8 CUDA arena 上限必須大於零")
-        cuda.update(cudnn_conv_use_max_workspace="0", gpu_mem_limit=str(limit))
+        cuda.update(cudnn_conv_use_max_workspace="0", gpu_mem_limit=str(n8_arena_bytes()))
     result = [("CUDAExecutionProvider", cuda)]
     if ep == "tensorrt":
         result.insert(0, ("TensorrtExecutionProvider", {"trt_fp16_enable": "False"}))
@@ -52,8 +128,20 @@ def main():
     ep, n, mode, model = sys.argv[1:]
     n = int(n)
     import hashlib
+    import cv2
+    import numpy
+    import PIL
     import onnxruntime as ort
     from tools.onnx_export import common
+
+    control = controls()
+    if control["cv2_threads"]:
+        cv2.setNumThreads(control["cv2_threads"])
+    preprocess = common.inputs
+    if control["preprocess"] != "baseline":
+        from tools.attribution import round2_ablation
+        preprocess = round2_ablation.optimized(common, control["preprocess"])
+    postprocess = cached_postprocess(common) if control["postprocess"] == "cached" else common.postprocess
 
     case = common.cases()[0]
     images = common.load({**case, "refs": [case["refs"][0]] * n})
@@ -70,23 +158,57 @@ def main():
     trim = ctypes.CDLL(None).malloc_trim
     trim.argtypes = (ctypes.c_size_t,)
     trim(0)
-    event("ready", pid=os.getpid(), ort_version=ort.__version__)
+    parity = {}
+    if control["preprocess"] != "baseline":
+        from tools.attribution import round2_ablation
+        parity["preprocess_mismatches"] = round2_ablation.mismatches(common.inputs(*images), preprocess(*images))
+        if parity["preprocess_mismatches"]:
+            raise RuntimeError(f"前處理變體與基線不同：{parity}")
+    event("ready", parity=parity, pid=os.getpid(), ort_version=ort.__version__, ort_build_info=ort.get_build_info(),
+          numpy=numpy.__version__, opencv=cv2.__version__, pillow=PIL.__version__,
+          cv2_threads=cv2.getNumThreads(), affinity=sorted(os.sched_getaffinity(0)), controls=control)
     last_mask = None
 
+    binding = session.io_binding() if control["iobinding"] else None
+    checked = {}
+
     def infer():
+        before = cpu_state()
         times = [perf_counter()]
-        inputs = common.inputs(*images)
+        inputs = preprocess(*images)
+        if binding is not None:
+            # IOBinding：輸入轉 OrtValue 算前處理，session 只含 ORT 執行，取輸出算後處理（與 Rust 相同邊界）。
+            for name, array in inputs.items():
+                binding.bind_ortvalue_input(name, ort.OrtValue.ortvalue_from_numpy(array))
+            binding.bind_output("pred", "cpu")
+        prepared = perf_counter()
+        # 讀頻率放在兩個計時窗之間，不計入任何階段。
+        after = cpu_state()
         times.append(perf_counter())
-        prediction, = session.run(["pred"], inputs)
+        if binding is None:
+            prediction, = session.run(["pred"], inputs)
+        else:
+            session.run_with_iobinding(binding)
         times.append(perf_counter())
+        if binding is not None:
+            prediction = binding.copy_outputs_to_cpu()[0]
         nonlocal last_mask
-        last_mask = common.postprocess(prediction, images[0].shape)
+        last_mask = postprocess(prediction, images[0].shape)
         times.append(perf_counter())
-        return {phase: (end - start) * 1000
-                for phase, start, end in zip(protocol.PHASES, times, times[1:])}
+        if postprocess is not common.postprocess and "postprocess" not in checked:
+            # 後處理變體在計時窗外逐位元核對一次。
+            checked["postprocess"] = bool((last_mask == common.postprocess(prediction, images[0].shape)).all())
+            if not checked["postprocess"]:
+                raise RuntimeError("後處理變體與基線不同")
+        row = {phase: (end - start) * 1000
+               for phase, start, end in zip(protocol.PHASES, times, times[1:])}
+        row["preprocess_ms"] = (prepared - times[0]) * 1000
+        row.update({f"pre_{key}": value for key, value in before.items()})
+        row.update({f"post_{key}": value for key, value in after.items()})
+        return row
 
     measure(mode, infer, lambda row: event("sample", **row), begin=lambda: event("begin"))
-    event("done")
+    event("done", postprocess_parity=checked.get("postprocess"))
     event("mask", sha256=hashlib.sha256((last_mask.astype("uint8") * 255).tobytes()).hexdigest())
     if profile:
         session.end_profiling()
