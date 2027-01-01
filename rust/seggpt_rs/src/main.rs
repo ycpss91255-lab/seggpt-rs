@@ -35,6 +35,10 @@ impl Default for Benchmark {
 }
 
 impl Benchmark {
+    fn first_measured(&self, iteration: usize, warmup: usize) -> bool {
+        self.measure && iteration == warmup
+    }
+
     fn warm_markers(&self, iteration: usize) -> (bool, bool) {
         if self.measure {
             return (false, false);
@@ -326,8 +330,30 @@ fn create_session(
         .map_err(|error| format!("{provider} N={n}: {error}"))?
         .commit_from_file(path)
         .map_err(|error| format!("{provider} N={n}: {error}"))?;
+    m7_mark("session_done")?;
     memory.after_load()?;
     Ok(session)
+}
+
+fn write_m7_mark(mut output: impl Write, stage: &str) -> Result<()> {
+    // 與 Linux 上 Python monotonic() 及主機換算的程序起點共用時基。
+    let mut stamp = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: stamp 是可寫入的 timespec，呼叫期間保持有效。
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut stamp) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    writeln!(output, "M7 {stage} {}.{:09}", stamp.tv_sec, stamp.tv_nsec)?;
+    Ok(())
+}
+
+fn m7_mark(stage: &str) -> Result<()> {
+    if std::env::var_os("SEGGPT_M7").is_some() {
+        write_m7_mark(io::stderr().lock(), stage)?;
+    }
+    Ok(())
 }
 
 fn checkpoint(marker: &str, next: &str) -> Result<()> {
@@ -388,6 +414,7 @@ fn run_case(
         checkpoint("IDLE", "RUN")?;
         println!("INFER");
         io::stdout().flush()?;
+        m7_mark("infer_start")?;
     }
     for iteration in 0..warmup + samples {
         let (begin, end) = benchmark.warm_markers(iteration);
@@ -407,6 +434,9 @@ fn run_case(
             return Err(format!("pred 尺寸異常：{pred_shape:?}").into());
         }
         let mask = postprocess(pred, SIDE, SIDE, width as usize, height as usize);
+        if benchmark.first_measured(iteration, warmup) {
+            m7_mark("first_done")?;
+        }
         timing.record(iteration, warmup, [start, run, returned, Instant::now()]);
         if timed && end {
             println!("I31_INFERENCE_END");
@@ -443,6 +473,8 @@ fn run_case(
 }
 
 fn main() -> Result<()> {
+    // Rust 的靜態匯入與程式載入在進入 main 時已完成，ORT 初始化歸入 session_setup。
+    m7_mark("imports_done")?;
     let mut args = std::env::args().skip(1).peekable();
     #[cfg(feature = "jetson")]
     if args.peek().is_some_and(|arg| arg == "--i35-worker") {
@@ -556,7 +588,9 @@ fn main() -> Result<()> {
                 engine_cache.as_deref(),
             )?;
             for value in group {
+                m7_mark("decode_start")?;
                 let case = Case::load(data, value)?;
+                m7_mark("decode_done")?;
                 run_case(&mut session, &case, &out.join(&case.id), dump, &benchmark)?;
             }
             if profile.is_some() {
@@ -575,6 +609,47 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{cuda_provider, tensorrt_provider};
+
+    #[test]
+    fn m7_first_done_once_after_warmup() {
+        let mut benchmark = super::Benchmark::default();
+        assert!(!benchmark.first_measured(0, 0));
+        benchmark.measure = true;
+        for warmup in [0, 3] {
+            let marked: Vec<_> = (0..warmup + 4)
+                .filter(|&i| benchmark.first_measured(i, warmup))
+                .collect();
+            assert_eq!(marked, [warmup]);
+        }
+    }
+
+    #[test]
+    fn m7_marks_use_monotonic_seconds() {
+        let mut output = Vec::new();
+        let stages = [
+            "imports_done",
+            "session_done",
+            "decode_start",
+            "decode_done",
+            "infer_start",
+            "first_done",
+        ];
+        for stage in stages {
+            super::write_m7_mark(&mut output, stage).unwrap();
+        }
+        let text = String::from_utf8(output).unwrap();
+        assert_eq!(text.lines().count(), stages.len());
+        let mut previous = 0.0;
+        for (line, stage) in text.lines().zip(stages) {
+            let stamp: f64 = line
+                .strip_prefix(&format!("M7 {stage} "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(stamp.is_finite() && stamp > 0.0 && stamp >= previous);
+            previous = stamp;
+        }
+    }
 
     #[test]
     fn cpu_thread_override_requires_positive_integer() {

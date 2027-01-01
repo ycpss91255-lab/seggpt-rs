@@ -1,18 +1,60 @@
 """Measure paired process startup with ordered decode and observed file-cache state."""
 import argparse
 import ctypes
+from math import isfinite
 import mmap
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
+from time import monotonic
 
 
-def prepare(session, trim, decode):
+STAGES = ("process_start", "imports_done", "session_done", "decode_start",
+          "decode_done", "infer_start", "first_done")
+
+
+def startup_marks(start, lines):
+    marks = {"process_start": start}
+    for line in lines:
+        if line.startswith("M7 "):
+            _, name, stamp = line.split()
+            if name in marks:
+                raise ValueError(f"M7 重複打點 {name}")
+            marks[name] = float(stamp)
+    times = list(marks.values())
+    if (tuple(marks) != STAGES or not all(isfinite(t) and t > 0 for t in times)
+            or times != sorted(times)):
+        raise ValueError("M7 啟動打點缺漏或順序錯誤")
+    return marks
+
+
+def mark(stage):
+    print(f"M7 {stage} {monotonic():.9f}", file=sys.stderr, flush=True)
+
+
+def prepare(session, trim, decode, record=lambda stage: None):
     loaded = session()
+    record("session_done")
     trim()
-    return loaded, decode()
+    record("decode_start")
+    images = decode()
+    record("decode_done")
+    return loaded, images
+
+
+def measure_python(session, decode, predict, record=mark):
+    from tools.attribution import memory
+
+    def infer(loaded):
+        record("infer_start")
+        result = predict(*loaded)
+        record("first_done")
+        return result
+
+    memory.first_inference(lambda: prepare(session, memory.trim_glibc, decode, record),
+                           infer, trim=lambda: None)
 
 
 def plan(cache):
@@ -75,16 +117,14 @@ def python_worker():
     from tools.onnx_export import common
     import onnxruntime as ort
 
+    mark("imports_done")
     case, = inference.select_cases(common.cases(), 1)
     path, providers = inference.session_config(Path("/models"), 1, "cuda")
     options = ort.SessionOptions()
     options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-    memory.first_inference(
-        lambda: prepare(lambda: inference.create_session(ort, path, providers, options),
-                        memory.trim_glibc, lambda: common.load(case)),
-        lambda loaded: inference.predict(common, *loaded),
-        trim=lambda: None,
-    )
+    measure_python(lambda: inference.create_session(ort, path, providers, options),
+                   lambda: common.load(case),
+                   lambda session, images: inference.predict(common, session, images))
 
 
 def main():
@@ -92,6 +132,7 @@ def main():
         python_worker()
         return
     from tools.attribution import desktop
+    from tools.deploy_quant.measure import process_start
 
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "models", "output", "rust-binary"):
@@ -110,7 +151,8 @@ def main():
             target = args.output / cache / step.name
             if (target / "result.json").is_file():
                 old = json.loads((target / "result.json").read_text())
-                if verified(old.get("file_cache_residency", {}), cache) and desktop.completed_result(old):
+                if (old.get("startup_monotonic_seconds") and
+                        verified(old.get("file_cache_residency", {}), cache) and desktop.completed_result(old)):
                     continue
 
             def work():
@@ -125,12 +167,17 @@ def main():
                     module = command.index("-m")
                     command[module:] = ["/round2_m7.py", "--worker"]
                 else:
-                    command[2:2] = ["-e", "SEGGPT_MEMORY_EXPERIMENT=trim"]
+                    command[2:2] = ["-e", "SEGGPT_MEMORY_EXPERIMENT=trim", "-e", "SEGGPT_M7=1"]
+
+                launched = None
 
                 def pid():
-                    return int(subprocess.check_output([
+                    nonlocal launched
+                    worker = int(subprocess.check_output([
                         "docker", "inspect", "--format", "{{.State.Pid}}", step.name,
                     ], text=True, timeout=10))
+                    launched = process_start(worker)
+                    return worker
 
                 try:
                     state = cache_state(files, cache)
@@ -149,6 +196,8 @@ def main():
                         result = desktop.measure(cmd, timeout=600, resolve_pid=pid, stderr=log)
                 if not desktop.completed_result(result):
                     raise ValueError("冷啟動計時或 RSS 不完整")
+                with (target / "container.log").open(errors="replace") as log:
+                    result["startup_monotonic_seconds"] = startup_marks(launched, log)
                 result["file_cache_residency"] = state
                 desktop.write_json(target / "result.json", result)
                 return True
