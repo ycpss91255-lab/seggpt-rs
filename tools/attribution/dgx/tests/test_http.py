@@ -1,0 +1,129 @@
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from tools.attribution.dgx import http_load, http_runner, http_service
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        time.sleep(0.15)
+        self.send_response(200 if body == b"test" and
+                           self.headers["Content-Type"] == http_load.CONTENT_TYPE else 400)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class HttpTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.addClassCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(server.shutdown)
+        cls.url = f"http://127.0.0.1:{server.server_port}/infer"
+
+    def test_open_loop(self):
+        rows = http_load.run(self.url, b"test", rate=20, duration=1, parallel=1, timeout=2)
+        self.assertEqual([r["second"] for r in rows], [i / 20 for i in range(20)])
+        self.assertEqual({r["status"] for r in rows}, {200, "client-capacity"})
+        self.assertTrue(all({"completed_second", "latency_ms"} <= r.keys() for r in rows))
+
+    def test_closed_loop(self):
+        rows = http_load.run(self.url, b"test", rate=None, duration=1, parallel=2, timeout=2)
+        self.assertGreater(len(rows), 4)
+        self.assertLess(rows[1]["second"], rows[0]["completed_second"])
+        for row in rows:
+            self.assertEqual(row["status"], 200)
+            self.assertLess(row["second"], 1)
+            self.assertGreater(row["latency_ms"], 0)
+            self.assertGreater(row["completed_second"], row["second"])
+
+    def test_minutes(self):
+        rows = [dict(second=59, completed_second=end, latency_ms=ms, status=200)
+                for end, ms in [(60.1, 1200), (59.1, 200)]]
+        rows.append(dict(second=60, status="client-capacity"))
+        self.assertEqual(http_load.summarize(rows, 62), [
+            dict(second=0, offered=2, errors=0, completed_per_second=1/60,
+                 p50_ms=700, p90_ms=1100, p99_ms=1190),
+            dict(second=60, offered=1, errors=1, completed_per_second=0.5,
+                 p50_ms=None, p90_ms=None, p99_ms=None)])
+
+    def test_multipart(self):
+        body = http_load.multipart(b"t", [b"a", b"b"], [b"c", b"d"])
+        self.assertEqual(body.count(b' name="refs"'), 2)
+        self.assertEqual(body.count(b' name="masks"'), 2)
+        self.assertIn(b' name="target"', body)
+        self.assertIn(b"\r\n\r\nt\r\n", body)
+        self.assertTrue(body.endswith(f"--{http_load.BOUNDARY}--\r\n".encode()))
+
+
+class BusyHandler(Handler):
+    """前兩次回 429，之後成功。"""
+    rejections = 2
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        rejected = BusyHandler.rejections > 0
+        BusyHandler.rejections -= 1
+        self.send_response(429 if rejected else 200)
+        self.end_headers()
+
+
+class AdmissionTests(unittest.TestCase):
+    def serve(self, server):
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/infer"
+
+    def test_closed_loop_retries_busy_responses_within_one_request(self):
+        url = self.serve(ThreadingHTTPServer(("127.0.0.1", 0), BusyHandler))
+        rows = http_load.run(url, b"test", rate=None, duration=1, parallel=1, timeout=2)
+        self.assertEqual([row["attempts"] for row in rows[:2]], [3, 1])
+        self.assertEqual({row["status"] for row in rows}, {200})
+        self.assertGreaterEqual(rows[0]["latency_ms"], 2000 * http_load.BACKOFF)
+
+    def test_python_service_rejects_a_second_inference_like_rust(self):
+        seen = []
+
+        def infer(target, refs, masks):
+            seen.append((target, refs, masks))
+            time.sleep(0.3)
+            return {"mask": [True]}
+
+        url = self.serve(http_service.server(0, 1, infer))
+        body = http_load.multipart(b"t", [b"r"], [b"m"])
+        rows = http_load.run(url, body, rate=20, duration=1, parallel=4, timeout=2)
+        statuses = [row["status"] for row in rows if row["status"] != "client-capacity"]
+        self.assertEqual(set(statuses), {200, 429})
+        self.assertEqual(seen[0], (b"t", [b"r"], [b"m"]))
+        wrong = http_load.run(url, http_load.multipart(b"t", [], []), rate=1, duration=1, parallel=1, timeout=2)
+        self.assertEqual(wrong[0]["status"], 400)
+
+
+class HttpRunnerTests(unittest.TestCase):
+    def test_plan_alternates_services_over_three_rounds(self):
+        services = http_runner.plan()
+        self.assertEqual(len(services), 24)
+        for first, second in zip(services[::2], services[1::2]):
+            self.assertEqual(first[:3], second[:3])
+            self.assertEqual({first[3], second[3]}, {"python", "rust"})
+        self.assertEqual({row[3] for row in services[::8]}, {"python", "rust"})
+
+    def test_shared_rate_is_eighty_percent_of_the_slower_service(self):
+        self.assertEqual(http_runner.shared_rate({"python": 2.5, "rust": 3.0}), 2.0)
+        with self.assertRaises(ValueError):
+            http_runner.shared_rate({"python": 0, "rust": 3.0})
+
+    def test_service_commands_share_the_model_directory_and_port(self):
+        from pathlib import Path
+        python = http_runner.service("tensorrt", 2, "python", Path("/m"), Path("/b"))
+        rust = http_runner.service("tensorrt", 2, "rust", Path("/m"), Path("/b"))
+        self.assertEqual(python[python.index("--model") + 1], "/m/instance_n2_ctx.onnx")
+        self.assertEqual(rust, ["/b/seggpt-http", "--tensorrt-context", "/m", "instance", "2"])
+        self.assertEqual(http_runner.service("cuda", 1, "rust", Path("/m"), Path("/b"))[1:3], ["--ep", "cuda"])
