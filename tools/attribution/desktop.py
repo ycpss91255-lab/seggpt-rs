@@ -218,7 +218,13 @@ def overrun(started, now, remaining=0):
     return now >= limit or (now >= close and now + timedelta(seconds=remaining) > limit)
 
 
-def stop_owned(cidfile, name, token):
+def local_label():
+    """SEGGPT_LOCAL_LABEL 指定 seggpt.local 的值，預設依量測平台選擇。"""
+    default = "i46" if HOST == "jetson" else "i31"
+    return "seggpt.local=" + (os.environ.get("SEGGPT_LOCAL_LABEL") or default)
+
+
+def stop_owned(cidfile, name, token, owner=None):
     """只對本次 docker run 回寫且仍符合身分的完整 ID 操作。"""
     if not cidfile.exists():
         return
@@ -233,8 +239,10 @@ def stop_owned(cidfile, name, token):
         raise RuntimeError("無法查核容器身分")
     info, = json.loads(result.stdout)
     labels = info["Config"]["Labels"] or {}
+    if owner is None:
+        owner = local_label().split("=", 1)[1]
     if (info["Id"] != cid or info["Name"] != "/" + name or
-            labels.get("seggpt.local") != "i31" or labels.get("seggpt.run") != token):
+            labels.get("seggpt.local") != owner or labels.get("seggpt.run") != token):
         raise RuntimeError("容器身分不符，拒絕停止")
     subprocess.run(["docker", "stop", "--time", "1", cid],
                    capture_output=True, check=True, timeout=15)
@@ -249,8 +257,16 @@ def watched(command_line, *, seconds, duration=0):
     token = uuid4().hex
     with tempfile.TemporaryDirectory() as tmp:
         cid = Path(tmp) / "cid"
-        args = [*command_line[:2], "--cidfile", str(cid), "--label", "seggpt.local=i31",
-                "--label", f"seggpt.run={token}", *command_line[2:]]
+        # 有些 stage 也傳入本機標籤。只保留本次啟動時的值，清理時沿用同一身分。
+        label = local_label()
+        tail = []
+        for arg in command_line[2:]:
+            if tail and tail[-1] == "--label" and arg.startswith("seggpt.local="):
+                tail.pop()
+            elif not arg.startswith("--label=seggpt.local="):
+                tail.append(arg)
+        args = [*command_line[:2], "--cidfile", str(cid), "--label", label,
+                "--label", f"seggpt.run={token}", *tail]
         done = Event()
         expired = Event()
         errors = []
@@ -259,7 +275,7 @@ def watched(command_line, *, seconds, duration=0):
         begin = monotonic()
 
         def stop():
-            stop_owned(cid, name, token)
+            stop_owned(cid, name, token, label.split("=", 1)[1])
 
         def watch():
             while not done.wait(5):

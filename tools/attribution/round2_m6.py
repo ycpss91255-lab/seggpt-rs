@@ -57,7 +57,7 @@ def service(step, model, cpus, index=0):
     args[2:2] = ["-e", f"SEGGPT_HTTP_BIND=127.0.0.1:{BASE_PORT + index}"]
     if step.language == "python":
         args[2:2] = ["-e", "SEGGPT_WORKSPACE=/ws"]
-    args[args.index("--label") + 1] = "seggpt.local=i31"
+    args[args.index("--label") + 1] = desktop.local_label()
     args[2:2] = ["--cpuset-cpus", cpus, "-e", "SEGGPT_MEMORY_EXPERIMENT=trim"]
     models = "/models"
     if desktop.HOST == "jetson":
@@ -103,13 +103,13 @@ def jetson_service(step, model, models):
 def driver(step, body_path, cpus, flags):
     if desktop.HOST == "jetson":
         return ["docker", "run", "--rm", "--name", step.name + "-driver",
-                "--label", "seggpt.local=i31", "--network", "host" if step.host_network else f"container:{step.name}",
+                "--label", desktop.local_label(), "--network", "host" if step.host_network else f"container:{step.name}",
                 "--cpuset-cpus", cpus, "-v", f"{desktop.ROOT}:/round2:ro",
                 "-v", f"{body_path}:/body:ro", "-e", "PYTHONPATH=/round2",
                 "--entrypoint", "nice", jetson_host.IMAGE, "-n", "10", "python3", "-m",
                 "tools.attribution.round2_http_load", "--body", "/body", *flags]
     return ["docker", "run", "--rm", "--runtime", "runc", "--name", step.name + "-driver",
-            "--label", "seggpt.local=i31", "--network", f"container:{step.name}",
+            "--label", desktop.local_label(), "--network", f"container:{step.name}",
             "--cpuset-cpus", cpus, "-v", f"{desktop.ROOT}:/round2:ro",
             "-v", f"{body_path}:/body:ro", "-e", "PYTHONPATH=/round2",
             "--entrypoint", "nice", PYTHON_IMAGE, "-n", "10", "python3", "-m",

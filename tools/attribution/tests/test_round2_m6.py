@@ -55,3 +55,57 @@ class SustainedLoadTest(unittest.TestCase):
             row = round2_m6.worker_rss([11, 12], Path(tmp))
             self.assertEqual(row["rss_kib"], 23)
             self.assertEqual(row["workers_kib"], [11, 12])
+
+
+class HttpLabelTest(unittest.TestCase):
+    def test_service_and_driver_use_host_label_and_override(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from tools.attribution import desktop, round2_m1
+        for host, override, expected in (("desktop", None, "i31"), ("jetson", None, "i46"),
+                                         ("jetson", "i46-test", "i46-test")):
+            env = {"SEGGPT_LOCAL_LABEL": override} if override else {}
+            with patch.object(desktop, "HOST", host), patch.dict("os.environ", env, clear=True):
+                for cls in (round2_m1.Run, round2_m6.Run):
+                    for language in ("python", "rust"):
+                        step = cls(language, "cuda", 1, 2, 1)
+                        for args in (round2_m6.service(step, Path("model"), "0-3"),
+                                     round2_m6.driver(step, Path("body"), "4-5", [])):
+                            labels = [a for a in args if a.startswith("seggpt.local=")]
+                            self.assertEqual(labels, [f"seggpt.local={expected}"])
+
+    def test_watched_uses_one_label_and_verifies_original_owner_on_cleanup(self):
+        import json
+        from pathlib import Path
+        from unittest.mock import patch
+        from tools.attribution import desktop
+        with patch.object(desktop, "HOST", "jetson"), patch.dict("os.environ", {"SEGGPT_LOCAL_LABEL": "i46-test"}), \
+                patch.object(desktop.subprocess, "run") as run:
+            step = round2_m6.Run("python", "cuda", 1, 1, 1)
+            args = round2_m6.driver(step, Path("body"), "4-5", [])
+            with desktop.watched(args, seconds=90) as (cmd, stop):
+                labels = [a for a in cmd if a.startswith("seggpt.local=")]
+                self.assertEqual(labels, ["seggpt.local=i46-test"])
+                cid = Path(cmd[cmd.index("--cidfile") + 1])
+                cid.write_text("c" * 64)
+                token = next(a.split("=", 1)[1] for a in cmd if a.startswith("seggpt.run="))
+                info = {"Name": "/" + step.name + "-driver", "Id": "c" * 64,
+                        "Config": {"Labels": {"seggpt.local": "i31", "seggpt.run": token}}}
+                run.return_value.returncode = 0
+                run.return_value.stdout = json.dumps([info])
+                with self.assertRaises(RuntimeError):
+                    stop()
+                self.assertEqual(run.call_args.args[0][1], "inspect")
+                info["Config"]["Labels"]["seggpt.local"] = "i46-test"
+                run.return_value.stdout = json.dumps([info])
+                desktop.os.environ["SEGGPT_LOCAL_LABEL"] = "changed"
+            self.assertEqual(run.call_args.args[0][1], "stop")
+
+    def test_existing_round2_command_label_cannot_override_jetson_owner(self):
+        from tools.attribution import desktop
+        from unittest.mock import patch
+        with patch.object(desktop, "HOST", "jetson"), patch.dict("os.environ", {}, clear=True):
+            cmd = desktop.container("test")
+            cmd[2:2] = ["--label", "seggpt.local=i31"]
+            with desktop.watched(cmd, seconds=90) as (actual, _):
+                self.assertEqual([a for a in actual if a.startswith("seggpt.local=")], ["seggpt.local=i46"])
