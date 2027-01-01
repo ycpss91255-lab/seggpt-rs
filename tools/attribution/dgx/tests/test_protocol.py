@@ -28,6 +28,17 @@ class ProtocolTest(unittest.TestCase):
             threads = protocol.environment(cell._replace(suite="cpu", ep="cpu", n=1, variant="t10"))
             self.assertEqual(threads, {"I48_THREADS": "10"})
 
+    def test_faults_compare_three_allocator_settings_over_three_rounds(self):
+        cells = protocol.plan("faults")
+        for ep in ("cuda", "tensorrt"):
+            for n in (1, 8):
+                for variant in ("default", "mmap", "retain"):
+                    self.assertEqual([c.language for c in cells if (c.ep, c.n, c.variant) == (ep, n, variant)],
+                                     ["python", "rust", "rust", "python", "python", "rust"])
+        retain = next(c for c in cells if c.variant == "retain" and c.n == 1)
+        self.assertEqual(protocol.environment(retain), {
+            "I48_FAULTS": "1", "MALLOC_MMAP_MAX_": "0", "MALLOC_TRIM_THRESHOLD_": str(1024**3)})
+
     def test_ablation_rotates_python_variants_with_a_rust_reference(self):
         cells = protocol.plan("ablation")
         for n in (1, 4):

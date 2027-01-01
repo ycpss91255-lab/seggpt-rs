@@ -9,6 +9,8 @@ VARIANTS = ("baseline", "allocator", "preallocated", "blob", "allocator-prealloc
 THREADS = (4, 10, 20)
 # 固定 glibc 門檻，關閉會隨釋放大小調高的動態 mmap 門檻。
 MMAP = {"MALLOC_MMAP_THRESHOLD_": "131072", "MALLOC_TRIM_THRESHOLD_": "131072"}
+# 大型緩衝區改由 heap 配置並保留，不在每次推論重新 mmap。
+RETAIN = {"MALLOC_MMAP_MAX_": "0", "MALLOC_TRIM_THRESHOLD_": str(1024**3)}
 # N=8 圖在 15 GiB 的 arena 上限下無法完成，兩端改用同一個 24 GiB 上限。
 N8_ARENA = {"I35_N8_ARENA_BYTES": str(24 * 1024**3)}
 
@@ -58,8 +60,9 @@ def plan(suite):
     if suite == "ablation":
         return ablation()
     if suite == "faults":
-        return [cell for ep in ("cuda", "tensorrt") for n in (1, 8) for variant in ("default", "mmap")
-                for cell in alternating(1, suite=suite, ep=ep, n=n, mode="diagnostic", variant=variant)]
+        return [cell for pair in (1, 2, 3) for ep in ("cuda", "tensorrt") for n in (1, 8)
+                for variant in ("default", "mmap", "retain")
+                for cell in alternating(pair, suite=suite, ep=ep, n=n, mode="diagnostic", variant=variant)]
     if suite == "cpu":
         return [cell for pair in (1, 2, 3) for threads in THREADS
                 for cell in alternating(pair, suite=suite, ep="cpu", n=1, mode="warm", variant=f"t{threads}")]
@@ -76,6 +79,8 @@ def environment(cell):
         result["I48_FAULTS"] = "1"
     if cell.variant == "mmap" or cell.variant.startswith("allocator"):
         result.update(MMAP)
+    if cell.variant == "retain":
+        result.update(RETAIN)
     if cell.suite == "ablation" and cell.variant.endswith(("preallocated", "blob")):
         result["I48_PREPROCESS"] = cell.variant.removeprefix("allocator-")
     if cell.suite == "cpu":
