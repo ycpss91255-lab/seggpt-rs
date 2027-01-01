@@ -1,0 +1,25 @@
+# TensorRT 10 與 11 比較工具
+
+在 Jetson AGX Orin 上，以兩個固定 digest 的容器對同一份 ONNX 執行 `trtexec`。只需要主機的 Python 標準函式庫與 Docker（GPU 以 CDI 提供），不安裝任何東西。
+
+```bash
+# 在 Jetson 的 repo 根目錄執行；<onnx> 內要有 seggpt_n{1,2,4,8}.onnx
+python3 -B -m tools.trt_compare.runner build   --workspace <jetson-workspace> --onnx <onnx>
+python3 -B -m tools.trt_compare.runner latency --workspace <jetson-workspace> --onnx <onnx>
+python3 -B -m tools.trt_compare.runner sustain --workspace <jetson-workspace> --onnx <onnx> --prompts 1 --repeats 2
+# 建置失敗時，另外保留 verbose log
+python3 -B -m tools.trt_compare.runner diagnose --workspace <jetson-workspace> --onnx <onnx> --prompts 8 --repeats 1
+
+python3 -B -m tools.trt_compare.summary <jetson-workspace>/i47/raw > summary.json
+python3 -B -m tools.trt_compare.public_data <jetson-workspace>/i47/raw data.tar.gz --omit <主機名稱>
+```
+
+- 每輪兩個版本都跑，偶數輪對調先後。已有 `result.json` 的格子會略過，中斷後可直接重跑。
+- 每輪都先取得 `<jetson-workspace>/cache/measure.lock`，結束即釋放。
+- 兩版旗標的對齊方式寫在 `protocol.py`。
+
+測試：
+
+```bash
+python3 -B -m unittest tools.trt_compare.tests.test_{protocol,runner,summary,public_data}
+```
