@@ -57,8 +57,11 @@ fi
 
 run() {  # run NAME GROUPS CONTROL_ENV [runner 參數...]
   local name=$1 groups=$2 control=$3; shift 3
-  grep -q MATRIX_DONE "$v2/$name/matrix.log" 2>/dev/null && return
-  SEGGPT_GROUPS=$groups SEGGPT_CONTROL_ENV=$control "$here/matrix.sh" "$v2/$name" --mode warm --mode cold "$@"
+  local args=(--mode warm --mode cold --warm-pairs 6 --cold-pairs 6 "$@")
+  local last
+  last=$(tail -n 1 "$v2/$name/matrix.log" 2>/dev/null)
+  [[ $last == *" MATRIX_DONE ${args[*]}" ]] && return 0
+  SEGGPT_GROUPS=$groups SEGGPT_CONTROL_ENV=$control "$here/matrix.sh" "$v2/$name" "${args[@]}"
   log "matrix $name done"
 }
 run main "$all" ""
