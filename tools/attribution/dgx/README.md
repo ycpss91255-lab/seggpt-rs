@@ -54,20 +54,24 @@ run python3 -m tools.attribution.dgx.public_data /ws/output/raw /ws/output/publi
 
 ## 第三輪
 
-三種 GPU 後端為 CUDA、CUDA TF32 與 TensorRT。三個版本為 Python 原版、Python 最佳化版（預先配置前處理緩衝區、加速後處理）與 Rust。下表除 `cores` 的自由排程組外都綁定大核。`matrix`、`core`、`tail`、`boundary` 共用 glibc 設定（停用 mmap 配置，回收門檻 1 GiB）。
+三種 GPU 後端為 CUDA、CUDA TF32 與 TensorRT。四個版本為 Python 原版（`baseline`）、最佳化 Python（`optimized`）、Rust 原版（`rust`）與最佳化 Rust（`rust-optimized`）。下表除 `cores` 的自由排程組外都綁定大核。`matrix`、`core`、`tail`、`boundary` 共用 glibc 設定（停用 mmap 配置，回收門檻 1 GiB）。
 
 | 套件 | 固定條件與用途 |
 | --- | --- |
-| `matrix` | 三種後端、N=1／2／4／8，暖機後比較三版本 5 輪。前 3 輪另測只改前處理或後處理的效果。 |
-| `core` | 三種後端、N=1，暖機後跑 5 輪。比較最佳化 Python、改用與 Rust 相同的 ORT 動態函式庫的 Python 與 Rust。 |
-| `tail` | 三種後端、N=1，三版本各跑 3 輪，每輪暖機後記錄 1,000 筆，檢查長尾延遲與 Python 垃圾回收。 |
+| `matrix` | 三種後端、N=1／2／4／8，暖機後比較四版本 5 輪，以兩端最佳化版為主對照。前 3 輪另測只改前處理或後處理的效果，Python 涵蓋全部 N，Rust 限 N=1／8。 |
+| `core` | N=1／8，暖機後 CUDA 與 CUDA TF32 各跑 10 輪，TensorRT 跑 5 輪。比較 `optimized`、`shared` 與 `rust-optimized`。舊資料仍以 `rust` 彙整。 |
+| `tail` | 三種後端、N=1，四版本各跑 3 輪，每輪暖機後記錄 1,000 筆，檢查長尾延遲與 Python 垃圾回收。 |
 | `startup` | CUDA、TensorRT，N=1，冷啟動 10 輪。比較原版 Python 與 Rust，另測 Python 位元組碼快取、重播張量及重播時省略 OpenCV 匯入的影響。 |
 | `boundary` | 三種後端、N=1，Python 各跑 3 輪，每輪暖機後測 30 筆，單獨計時 OrtValue 輸出轉 NumPy。 |
 | `cores` | CPU、N=1、10 個 intra-op 執行緒，兩種語言各跑 3 輪，比較暖機後自由排程與綁定大核的差異。 |
 
+兩端最佳化版都開啟 `I48_PREPROCESS=preallocated` 與 `I48_POSTPROCESS=fast`，先在模型解析度套用門檻，再以最近鄰縮放遮罩。Rust 前後處理用單執行緒，Python 沿用 OpenCV 的預設執行緒設定。啟用最佳化時會在 `ready` 前驗證結果，請用 `startup` 比較啟動時間。
+
+`core` 的 `shared` 同時更換 ORT 核心並改走 C API。NumPy 直接檢視 OrtValue 的輸出，最後一個檢視釋放後才回收。`audit` 在三種後端的 N=1／8 另跑 `shared`，沿用原版前後處理，供比對函式庫、建置資訊、生效選項、預測張量與遮罩。
+
 沿用上方的 `run` 與 `BIN`。先用 `worker --dump` 儲存 N=1 張量，再在第三輪輸出目錄跑 `audit`，讓 `startup` 能依載入清單檢查函式庫快取。`startup.py` 另測空程序、Python 直譯器、個別匯入與 Rust 說明指令，暖機一輪後計時 10 輪。
 
-`http_runner --workers` 在 CUDA、TensorRT 上固定 N=1，沿用上述 glibc 設定。三版本各以 2／4 個獨立程序與 session 跑 3 輪，客戶端專用兩個小核。閉迴路並行數等於程序數，開迴路到達率取同組最慢版本試跑吞吐量的 80%。
+`http_runner --workers` 在 CUDA、TensorRT 上固定 N=1，沿用上述 glibc 設定。Python 原版、最佳化 Python 與 Rust 原版各以 2／4 個獨立程序與 session 跑 3 輪，客戶端專用兩個小核。閉迴路並行數等於程序數，開迴路到達率取同組最慢版本試跑吞吐量的 80%。
 
 ```sh
 OUT=/ws/output/round3
