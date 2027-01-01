@@ -58,24 +58,53 @@ def measure(mode, infer, emit, *, begin=lambda: None):
         count += 1
 
 
+def memory(status):
+    """取出程序狀態中的駐留記憶體，並區分匿名頁與檔案頁。"""
+    rows = (line.partition(":") for line in status.splitlines())
+    return {key: int(value.split()[0]) for key, _, value in rows
+            if key in ("VmHWM", "VmRSS", "RssAnon", "RssFile")}
+
+
+def step(state, prepare, run, finish, mark):
+    """執行一次推論，回傳四個時間點。前次輸出在計時前釋放，與 Rust 的邊界相同。"""
+    state.clear()
+    times = [mark()]
+    inputs = prepare()
+    times.append(mark())
+    state["prediction"] = run(inputs)
+    times.append(mark())
+    state["mask"] = finish(state["prediction"])
+    times.append(mark())
+    return times
+
+
 def event(name, **fields):
-    if name in ("ready", "done"):
-        for line in Path("/proc/self/status").read_text().splitlines():
-            key, _, value = line.partition(":")
-            if key in ("VmRSS", "VmHWM"):
-                fields[key] = int(value.split()[0])
+    if name in ("stage", "ready", "done"):
+        fields.update(memory(Path("/proc/self/status").read_text()))
     print("I35 " + json.dumps({"event": name, "time": time(), **fields}), flush=True)
 
 
 def main():
     ep, n, mode, model = sys.argv[1:]
     n = int(n)
+
+    def stage(name):
+        event("stage", name=name)
+
+    # 依序記錄各載入步驟的完成時間與記憶體，供冷啟動與 RSS 拆解。
+    stage("interpreter")
     import hashlib
+    import numpy  # noqa: F401
+    stage("numpy")
     import onnxruntime as ort
+    stage("onnxruntime")
+    import cv2  # noqa: F401
+    stage("cv2")
     from tools.onnx_export import common
 
     case = common.cases()[0]
     images = common.load({**case, "refs": [case["refs"][0]] * n})
+    stage("decode")
     options = ort.SessionOptions()
     gpu_only, threads = session_settings(ep, os.environ)
     if gpu_only:
@@ -92,16 +121,16 @@ def main():
     if session.get_providers()[0] != selected[0][0]:
         raise RuntimeError(f"預期 {selected[0][0]}，實際為 {session.get_providers()}")
     session.disable_fallback()
+    stage("session")
     trim = ctypes.CDLL(None).malloc_trim
     trim.argtypes = (ctypes.c_size_t,)
     trim(0)
     audit = {"provider_options": session.get_provider_options()} if os.getenv("I48_AUDIT") else {}
     event("ready", pid=os.getpid(), ort_version=ort.__version__, **audit)
-    last_mask = last_prediction = None
+    state = {}
     count_faults = bool(os.getenv("I48_FAULTS"))
 
     def infer():
-        nonlocal last_mask, last_prediction
         faults = []
 
         def mark():
@@ -109,23 +138,19 @@ def main():
                 faults.append(resource.getrusage(resource.RUSAGE_SELF).ru_minflt)
             return perf_counter()
 
-        times = [mark()]
-        inputs = common.inputs(*images)
-        times.append(mark())
-        last_prediction, = session.run(["pred"], inputs)
-        times.append(mark())
-        last_mask = common.postprocess(last_prediction, images[0].shape)
-        times.append(mark())
-        return phases(times, faults)
+        return phases(step(state, lambda: common.inputs(*images),
+                           lambda inputs: session.run(["pred"], inputs)[0],
+                           lambda prediction: common.postprocess(prediction, images[0].shape), mark), faults)
 
     measure(mode, infer, lambda row: event("sample", **row), begin=lambda: event("begin"))
     event("done")
-    event("mask", sha256=hashlib.sha256((last_mask.astype("uint8") * 255).tobytes()).hexdigest())
+    mask = (state["mask"].astype("uint8") * 255).tobytes()
+    event("mask", sha256=hashlib.sha256(mask).hexdigest())
     if profile:
         session.end_profiling()
     if output := os.getenv("I35_MASK"):
-        Path(output).with_suffix(".f32").write_bytes(last_prediction.tobytes())
-        Path(output).write_bytes((last_mask.astype("uint8") * 255).tobytes())
+        Path(output).with_suffix(".f32").write_bytes(state["prediction"].tobytes())
+        Path(output).write_bytes(mask)
 
 
 if __name__ == "__main__":

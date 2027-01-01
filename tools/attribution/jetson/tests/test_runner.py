@@ -14,6 +14,8 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(runner.complete("warm", 0, events(99, 101)))
         self.assertFalse(runner.complete("warm", 137, events(100, 101)))
         self.assertTrue(runner.complete("cold", 0, events(1, 2)))
+        stages = [{"event": "stage", "name": name, "time": 0} for name in ("decode", "session")]
+        self.assertTrue(runner.complete("cold", 0, stages + events(1, 2)))
         self.assertFalse(runner.complete("sustain", 0, events(500, 599)))
         self.assertTrue(runner.complete("sustain", 0, events(601, 601)))
         self.assertFalse(runner.complete("cold", 0, events(1, 2)[1:]))

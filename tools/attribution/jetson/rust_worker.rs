@@ -8,9 +8,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod counts;
 
 fn event(name: &str, mut fields: Value) -> Result<()> {
-    if matches!(name, "ready" | "done") {
+    if matches!(name, "stage" | "ready" | "done") {
         for line in fs::read_to_string("/proc/self/status")?.lines() {
-            if let Some((key @ ("VmRSS" | "VmHWM"), value)) = line.split_once(':') {
+            if let Some((key @ ("VmHWM" | "VmRSS" | "RssAnon" | "RssFile"), value)) =
+                line.split_once(':')
+            {
                 let kib = value
                     .split_whitespace()
                     .next()
@@ -26,6 +28,10 @@ fn event(name: &str, mut fields: Value) -> Result<()> {
     writeln!(output, "I35 {fields}")?;
     output.flush()?;
     Ok(())
+}
+
+fn stage(name: &str) -> Result<()> {
+    event("stage", json!({ "name": name }))
 }
 
 fn minor_faults() -> i64 {
@@ -46,6 +52,8 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         return Err("N 必須為 1、2、4 或 8".into());
     }
     let (warmup, count, duration) = counts::counts(mode).ok_or("不支援的量測模式")?;
+    // 依序記錄各載入步驟的完成時間與記憶體，供冷啟動與 RSS 拆解。
+    stage("process")?;
     let data = PathBuf::from(std::env::var("SEGGPT_TESTSET")?);
     let cases: Vec<Value> = serde_json::from_reader(File::open(data.join("cases.json"))?)?;
     let first = cases.first().ok_or("測試集沒有案例")?;
@@ -55,7 +63,9 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         &json!({"id": "sweep", "target": first["target"], "refs": vec![reference; n]}),
     )?;
 
+    stage("decode")?;
     let environment = ort::init().build()?;
+    stage("onnxruntime")?;
     let execution = counts::execution(provider).ok_or("不支援的執行提供者")?;
     let mut cuda = cuda_provider(execution.tf32, n);
     if n == 8 {
@@ -106,6 +116,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
             .map_err(|error| error.to_string())?;
     }
     let mut session = builder.commit_from_file(model)?;
+    stage("session")?;
     MemoryExperiment::Trim.after_load()?;
     event("ready", json!({"pid": std::process::id()}))?;
 
@@ -116,6 +127,8 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     let count_faults = std::env::var_os("I48_FAULTS").is_some();
     let faults = || if count_faults { minor_faults() } else { 0 };
     let mut infer = || -> Result<Value> {
+        // 前次遮罩在計時前釋放，與 Python 的邊界相同。
+        drop(std::mem::take(&mut last_mask));
         let fault_start = faults();
         let start = Instant::now();
         let prepared = Prepared::new(&case);
@@ -124,12 +137,12 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         let fault_run = faults();
         let run = Instant::now();
         let outputs = session.run(ort::inputs!["images" => images, "masks" => masks])?;
-        let fault_post = faults();
-        let post = Instant::now();
         let (pred_shape, pred) = outputs["pred"].try_extract_tensor::<f32>()?;
         if pred_shape[..] != [1, 3, SIDE as i64, SIDE as i64] {
             return Err(format!("pred 尺寸異常：{pred_shape:?}").into());
         }
+        let fault_post = faults();
+        let post = Instant::now();
         last_mask = postprocess(
             pred,
             SIDE,

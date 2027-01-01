@@ -1,4 +1,5 @@
 import unittest
+import weakref
 
 from unittest.mock import patch
 
@@ -35,6 +36,27 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(worker.phases([0, 1, 3, 6]), {
             "preprocess_ms": 1000, "session_ms": 2000, "postprocess_ms": 3000})
         self.assertEqual(worker.phases([0, 1, 3, 6], [5, 15, 15, 18])["minor_faults"], [10, 0, 3])
+
+    def test_memory_rows_split_resident_pages_by_source(self):
+        status = "Name:\tx\nVmHWM:\t 90 kB\nVmRSS:\t 70 kB\nRssAnon:\t 20 kB\nRssFile:\t 50 kB\n"
+        self.assertEqual(worker.memory(status), {"VmHWM": 90, "VmRSS": 70, "RssAnon": 20, "RssFile": 50})
+
+    def test_previous_outputs_are_released_before_the_timer_starts(self):
+        class Output:
+            pass
+
+        alive = []
+        state = {"prediction": Output(), "mask": Output()}
+        previous = [weakref.ref(value) for value in state.values()]
+        ticks = iter(range(4))
+
+        def mark():
+            alive.append([reference() is not None for reference in previous])
+            return next(ticks)
+
+        times = worker.step(state, lambda: 1, lambda inputs: inputs + 1, lambda prediction: prediction + 1, mark)
+        self.assertEqual(alive, [[False, False]] * 4)
+        self.assertEqual((times, state), ([0, 1, 2, 3], {"prediction": 2, "mask": 3}))
 
     def test_n8_can_use_a_shared_larger_arena_when_the_desktop_limit_fails(self):
         with patch.dict("os.environ", {"I35_N8_ARENA_BYTES": str(24 * 1024**3)}):
