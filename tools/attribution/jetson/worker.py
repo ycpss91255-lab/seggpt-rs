@@ -78,6 +78,18 @@ def step(state, prepare, run, finish, mark):
     return times
 
 
+def convert(run, record, clock=perf_counter):
+    """改用 OrtValue 執行，單獨記錄輸出轉成 NumPy 的毫秒數。"""
+    def execute(inputs):
+        value, = run(inputs)
+        start = clock()
+        array = value.numpy()
+        record((clock() - start) * 1000)
+        return array
+
+    return execute
+
+
 def event(name, **fields):
     if name in ("stage", "ready", "done"):
         fields.update(memory(Path("/proc/self/status").read_text()))
@@ -130,6 +142,13 @@ def main():
     state = {}
     count_faults = bool(os.getenv("I48_FAULTS"))
 
+    conversions = []
+    run = lambda inputs: session.run(["pred"], inputs)[0]
+    if os.getenv("I48_ORTVALUE"):
+        run = convert(lambda inputs: session.run_with_ort_values(
+            ["pred"], {key: ort.OrtValue.ortvalue_from_numpy(value) for key, value in inputs.items()}),
+            conversions.append)
+
     def infer():
         faults = []
 
@@ -138,9 +157,11 @@ def main():
                 faults.append(resource.getrusage(resource.RUSAGE_SELF).ru_minflt)
             return perf_counter()
 
-        return phases(step(state, lambda: common.inputs(*images),
-                           lambda inputs: session.run(["pred"], inputs)[0],
-                           lambda prediction: common.postprocess(prediction, images[0].shape), mark), faults)
+        row = phases(step(state, lambda: common.inputs(*images), run,
+                          lambda prediction: common.postprocess(prediction, images[0].shape), mark), faults)
+        if conversions:
+            row["convert_ms"] = conversions.pop()
+        return row
 
     measure(mode, infer, lambda row: event("sample", **row), begin=lambda: event("begin"))
     event("done")

@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "counts.rs"]
 mod counts;
+#[path = "effective.rs"]
+mod effective;
 
 fn event(name: &str, mut fields: Value) -> Result<()> {
     if matches!(name, "stage" | "ready" | "done") {
@@ -64,6 +66,10 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     )?;
 
     stage("decode")?;
+    let audit = std::env::var_os("I48_AUDIT").is_some();
+    if audit {
+        effective::install()?;
+    }
     let environment = ort::init().build()?;
     stage("onnxruntime")?;
     let execution = counts::execution(provider).ok_or("不支援的執行提供者")?;
@@ -104,7 +110,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
             .with_intra_threads(threads)
             .map_err(|error| error.to_string())?;
     }
-    if std::env::var_os("I48_AUDIT").is_some() {
+    if audit {
         builder = builder
             .with_log_level(ort::logging::LogLevel::Info)
             .map_err(|error| error.to_string())?;
@@ -118,7 +124,11 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     let mut session = builder.commit_from_file(model)?;
     stage("session")?;
     MemoryExperiment::Trim.after_load()?;
-    event("ready", json!({"pid": std::process::id()}))?;
+    let mut ready = json!({"pid": std::process::id()});
+    if audit {
+        ready["provider_options"] = effective::provider_options();
+    }
+    event("ready", ready)?;
 
     let shape = [n, 3, SIDE * 2, SIDE];
     let mut last_mask = Vec::new();

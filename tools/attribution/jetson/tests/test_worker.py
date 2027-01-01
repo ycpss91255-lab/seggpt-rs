@@ -58,6 +58,17 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(alive, [[False, False]] * 4)
         self.assertEqual((times, state), ([0, 1, 2, 3], {"prediction": 2, "mask": 3}))
 
+    def test_conversion_time_is_reported_separately_from_the_session(self):
+        ticks = iter((1, 3))
+
+        class Value:
+            def numpy(self):
+                return "array"
+
+        spent = []
+        run = worker.convert(lambda inputs: [Value()], spent.append, lambda: next(ticks))
+        self.assertEqual((run("inputs"), spent), ("array", [2000]))
+
     def test_n8_can_use_a_shared_larger_arena_when_the_desktop_limit_fails(self):
         with patch.dict("os.environ", {"I35_N8_ARENA_BYTES": str(24 * 1024**3)}):
             self.assertEqual(worker.providers("cuda", 8)[0][1]["gpu_mem_limit"], str(24 * 1024**3))

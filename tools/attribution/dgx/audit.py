@@ -48,3 +48,15 @@ def profile(events):
 def session_options(log):
     return {name: int(match[1]) if (match := re.search(pattern + r"\s*:\s*(\d+)", log)) else None
             for name, pattern in OPTIONS.items()}
+
+
+def option_differences(python, rust):
+    """列出兩端生效值不同或只有一端回報的執行提供者選項。"""
+    report = {}
+    for provider in sorted({**python, **rust}):
+        ours, theirs = python.get(provider, {}), rust.get(provider, {})
+        rows = {key: [ours.get(key), theirs.get(key)] for key in sorted({**ours, **theirs})
+                if ours.get(key) != theirs.get(key)}
+        if rows:
+            report[provider] = rows
+    return report

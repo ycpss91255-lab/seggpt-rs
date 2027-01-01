@@ -39,9 +39,31 @@ pub fn threads(value: Option<&str>) -> Result<Option<usize>, String> {
         .transpose()
 }
 
+/// 拆解 ORT 回傳的 `key=value;key=value` 執行提供者選項。
+pub fn options(text: &str) -> Vec<(String, String)> {
+    text.split(';')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{counts, execution, threads, Execution};
+    use super::{counts, execution, options, threads, Execution};
+
+    #[test]
+    fn provider_options_keep_empty_values_and_equals_signs() {
+        let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
+        assert_eq!(
+            options("device_id=0;path=;extra=a=b"),
+            [
+                pair("device_id", "0"),
+                pair("path", ""),
+                pair("extra", "a=b")
+            ]
+        );
+        assert!(options("").is_empty());
+    }
 
     #[test]
     fn selects_the_same_execution_providers_as_python() {

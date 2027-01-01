@@ -38,3 +38,11 @@ class AuditTest(unittest.TestCase):
             "execution_mode": 0, "enable_cpu_mem_arena": 1, "graph_optimization_level": 99,
             "intra_op_threads": 0, "inter_op_threads": 1})
         self.assertIsNone(audit.session_options("no options")["execution_mode"])
+
+    def test_provider_options_are_compared_by_value_and_missing_keys_are_reported(self):
+        python = {"CUDAExecutionProvider": {"device_id": "0", "use_tf32": "1", "gpu_mem_limit": "5"},
+                  "CPUExecutionProvider": {}}
+        rust = {"CUDAExecutionProvider": {"device_id": "0", "use_tf32": "0"}}
+        self.assertEqual(audit.option_differences(python, rust), {
+            "CUDAExecutionProvider": {"gpu_mem_limit": ["5", None], "use_tf32": ["1", "0"]}})
+        self.assertEqual(audit.option_differences(python, python), {})
