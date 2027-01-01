@@ -13,6 +13,8 @@
 - 不鎖 GPU 時脈，也不清除檔案快取。每格以 `mincore` 記錄模型檔的快取駐留頁數。
 - N=8 的 CUDA arena 上限兩端都是 24 GiB，產品預設的 15 GiB 在此平台無法完成推論。
 
+Python 的 `interpreter` 計到 worker 入口首次取時，後續量測工具匯入另列為 `harness`。舊資料的 `interpreter` 包含量測工具匯入。入口時間戳在匯入前取得，記憶體則在送出事件時取樣。
+
 ## 執行
 
 將 repo、模型與輸出放在同一個工作區，以 rootless Docker 執行。以下用 `$WS` 表示工作區，repo 在 `$WS/src/repo`。

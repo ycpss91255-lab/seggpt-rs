@@ -1,5 +1,9 @@
 """Jetson 的 Python＋ORT 量測程序。"""
 
+from time import time
+
+INTERPRETER = time()
+
 import ctypes
 import gc
 import json
@@ -7,7 +11,7 @@ import os
 from pathlib import Path
 import resource
 import sys
-from time import perf_counter, time
+from time import perf_counter
 
 from tools.attribution.jetson import protocol
 
@@ -161,7 +165,7 @@ def cv_settings(cv, environ):
     return {"cv_threads": actual}
 
 
-def main(prepare=lambda common: None):
+def main(prepare=lambda common: None, interpreter=INTERPRETER):
     ep, n, mode, model = sys.argv[1:]
     n = int(n)
 
@@ -169,8 +173,9 @@ def main(prepare=lambda common: None):
         event("stage", name=name)
 
     # 依序記錄各載入步驟的完成時間與記憶體，供冷啟動與 RSS 拆解。
-    stage("interpreter")
+    event("stage", name="interpreter", time=interpreter)
     import hashlib
+    stage("harness")
     import numpy  # noqa: F401
     stage("numpy")
     if not os.getenv("I48_CORE"):

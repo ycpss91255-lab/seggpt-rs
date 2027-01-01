@@ -58,3 +58,13 @@ class WorkerVariantTest(unittest.TestCase):
         cv.setNumThreads.assert_called_once_with(1)
         cv.getNumThreads.return_value = 1
         self.assertEqual(base.cv_settings(cv, {"I48_CV_THREADS": "1"}), {"cv_threads": 1})
+
+    def test_interpreter_timestamp_precedes_harness_imports(self):
+        from tools.attribution.jetson import worker as base
+
+        self.assertTrue(hasattr(worker, "INTERPRETER"))
+        with patch.object(base, "event") as emit, patch.object(sys, "argv", ["worker", "cuda", "1", "cold", "model"]):
+            with patch.dict(sys.modules, {"numpy": None}), self.assertRaises(ModuleNotFoundError):
+                worker.main()
+        self.assertEqual([call.kwargs["name"] for call in emit.call_args_list], ["interpreter", "harness"])
+        self.assertEqual(emit.call_args_list[0].kwargs["time"], worker.INTERPRETER)

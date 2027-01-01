@@ -1,5 +1,9 @@
 """DGX 的 Python＋ORT 量測程序，可分別替換前處理、後處理與輸入來源。"""
 
+from time import time
+
+INTERPRETER = time()
+
 import os
 from pathlib import Path
 import sys
@@ -82,7 +86,7 @@ def main():
         dump(Path(sys.argv[2]))
         return
     stub_opencv(os.environ)
-    worker.main(prepare)
+    worker.main(prepare, INTERPRETER)
 
 
 if __name__ == "__main__":
