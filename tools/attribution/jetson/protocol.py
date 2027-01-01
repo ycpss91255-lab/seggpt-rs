@@ -33,10 +33,12 @@ def plan(warm_pairs=4, cold_pairs=6, long_pairs=None):
     return runs
 
 
-def latencies(samples):
+def latencies(samples, *, long_run=False):
+    percentiles = (50, 90, 99, 99.9) if long_run else (50, 90, 99)
     columns = {phase: [sample[phase] for sample in samples] for phase in PHASES}
     columns["end_to_end_ms"] = [sum(sample[phase] for phase in PHASES) for sample in samples]
-    return {
-        phase: {f"p{p}": percentile(sorted(values), p / 100) for p in (50, 90, 99)}
-        for phase, values in columns.items()
-    }
+    result = {}
+    for phase, values in columns.items():
+        ordered = sorted(values)
+        result[phase] = {f"p{p}": percentile(ordered, p / 100) for p in percentiles}
+    return result

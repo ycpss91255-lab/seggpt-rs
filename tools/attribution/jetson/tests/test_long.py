@@ -95,3 +95,65 @@ class LongRunTest(unittest.TestCase):
         text = Path(worker.__file__).read_text()
         self.assertIn('row["inference_windows_s"] = inference_windows(times, prepared)', text)
         self.assertIn('gc_events', text)
+
+    @staticmethod
+    def result(language="python", count=1000, collections=()):
+        samples = []
+        for i in range(count):
+            start = i * 10
+            sample = {"event": "sample", "time": start + 7,
+                      "preprocess_ms": 1, "session_ms": i, "postprocess_ms": 2}
+            if language == "python":
+                sample["inference_windows_s"] = [[start, start + 2], [start + 3, start + 7]]
+            samples.append(sample)
+        done = {"event": "done", "time": count * 10}
+        if language == "python":
+            done["gc_events"] = [{"generation": gen, "start_s": lo, "end_s": hi}
+                                 for gen, lo, hi in collections]
+        return {"status": "complete", "started": -1, "step": ("cuda", 1, "long", 1, language),
+                "events": [{"event": "ready", "time": -1}, {"event": "begin", "time": 0},
+                           *samples, done]}
+
+    def test_long_percentiles_use_individual_samples_and_pair_deltas(self):
+        runs = {}
+        for language in ("python", "rust"):
+            result = self.result(language)
+            row = summary.summarize(result, [])
+            runs[result["step"]] = row
+            latency = row["latency_ms"]["end_to_end_ms"]
+            self.assertIn("p99.9", latency)
+            self.assertAlmostEqual(latency["p99"], 992.01)
+            self.assertAlmostEqual(latency["p99.9"], 1001.001)
+            if language == "rust":
+                self.assertNotIn("gc", row)
+            else:
+                self.assertEqual(row["gc"]["overlap_samples"], 0)
+        paired = summary.paired(runs)["cuda-n1-long"]
+        self.assertEqual(paired["end_to_end_ms.p99.9"]["mean"], 0)
+
+    def test_gc_deduplicates_samples_and_excludes_gap_and_exact_boundaries(self):
+        result = self.result(collections=[(0, 0.5, 1), (1, 1, 1.5), (2, 6, 11),
+                                          (0, 22, 23), (1, 27, 30)])
+        row = summary.summarize(result, [])
+        self.assertIn("gc", row)
+        self.assertEqual(row["gc"]["events"], 5)
+        self.assertEqual(row["gc"]["overlap_samples"], 2)
+        self.assertEqual(row["gc"]["overlap_by_generation"], {"0": 1, "1": 1, "2": 2})
+
+    def test_long_summary_rejects_partial_and_missing_gc_evidence(self):
+        partial = self.result(count=999)
+        missing = self.result()
+        del missing["events"][-1]["gc_events"]
+        missing_windows = self.result()
+        del missing_windows["events"][2]["inference_windows_s"]
+        for result in (partial, missing, missing_windows):
+            self.assertEqual(summary.summarize(result, [])["status"], "failed")
+
+    def test_long_resume_rejects_invalid_evidence(self):
+        self.assertTrue(hasattr(runner, "long_complete"))
+        result = self.result(collections=[(0, 1, 2)])
+        self.assertTrue(runner.long_complete(result))
+        result["events"][-1]["gc_events"][0]["end_s"] = 0
+        self.assertFalse(runner.long_complete(result))
+        self.assertFalse(runner.long_complete(self.result(count=999)))
+        self.assertTrue(runner.long_complete(self.result(language="rust")))

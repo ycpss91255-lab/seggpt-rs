@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +12,7 @@ from time import monotonic, sleep, time, time_ns
 
 from tools.attribution.cpu_usage import process_tree_ticks
 from tools.attribution.jetson.smaps import Sampler
-from tools.attribution.jetson.protocol import LONG_SAMPLES, pair_count, plan
+from tools.attribution.jetson.protocol import LONG_SAMPLES, PHASES, pair_count, plan
 
 UTMP = Path("/host/utmp")
 EMC = Path("/sys/class/devfreq/bwmgr/cur_freq")
@@ -31,6 +32,35 @@ def complete(mode, exit_code, events):
     if mode == "sustain":
         return count > 0 and events[-1]["time"] - events[1]["time"] >= 600
     return count == {"smoke": 1, "cold": 1, "warm": 100, "long": LONG_SAMPLES}[mode]
+
+
+def long_complete(result):
+    """重用長測前先核對筆數及 GC 證據，缺少紀錄不能算作零次 GC。"""
+    try:
+        events = result["events"]
+        if not complete("long", result.get("exit_code", 0), events):
+            return False
+        python = result["step"][4] == "python"
+        previous = 0
+        for row in events:
+            if row["event"] == "sample":
+                if not all(isfinite(row[key]) and row[key] >= 0 for key in PHASES):
+                    return False
+                if python:
+                    (start, prepared), (session, end) = row["inference_windows_s"]
+                    if not (previous <= start < prepared <= session < end and isfinite(end)):
+                        return False
+                    previous = end
+            elif python and row["event"] == "done":
+                if not isinstance(row["gc_events"], list):
+                    return False
+                for gc in row["gc_events"]:
+                    if not (gc["generation"] in (0, 1, 2) and
+                            0 <= gc["start_s"] <= gc["end_s"] and isfinite(gc["end_s"])):
+                        return False
+        return True
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
 
 
 def fresh_ack(request_time, ack_time, pending):
@@ -208,6 +238,8 @@ def execute(step, destination, model, rust, affinity=None, smaps=False):
             if "error" in result["smaps"]:
                 result["status"] = "failed"
     result["step"] = step
+    if mode == "long" and result["status"] == "complete" and not long_complete(result):
+        result["status"] = "failed"
     temporary = destination / "result.tmp"
     temporary.write_text(json.dumps(result, ensure_ascii=False) + "\n")
     temporary.replace(destination / "result.json")
@@ -274,7 +306,9 @@ def main():
             done = destination / "result.json"
             if done.is_file():
                 previous = json.loads(done.read_text())
-                if previous.get("status") == "complete":
+                if (previous.get("status") == "complete"
+                        and (mode != "long" or (previous.get("step") == [ep, n, mode, pair, language]
+                                               and long_complete(previous)))):
                     if args.smaps != ("smaps" in previous):
                         parser.error("smaps 與基準量測須分開輸出")
                     print(f"{name} skip", flush=True)

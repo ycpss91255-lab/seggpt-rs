@@ -13,7 +13,7 @@ from rust.jetson.deployment_summary import (
     clock_and_fan, during, parse_tegrastats, statistics, summarize_thermals,
 )
 from tools.attribution.jetson.protocol import PHASES, latencies, plan
-from tools.attribution.jetson.runner import host_reading, select
+from tools.attribution.jetson.runner import host_reading, long_complete, select
 
 
 # Student t 雙尾 95% 臨界值，索引為自由度。
@@ -127,10 +127,28 @@ def inference_clocks(samples):
             "cores": sorted({row["pre_cpu"] for row in samples if row.get("pre_cpu") is not None})}
 
 
+def gc_overlap(samples, events):
+    """以半開區間相交計數，同筆推論遇到多次 GC 仍只算一筆。"""
+    overlaps = 0
+    by_generation = {"0": 0, "1": 0, "2": 0}
+    for sample in samples:
+        hits = {str(event["generation"]) for event in events
+                if any(max(start, event["start_s"]) < min(end, event["end_s"])
+                       for start, end in sample["inference_windows_s"])}
+        if hits:
+            overlaps += 1
+            for generation in hits:
+                by_generation[generation] += 1
+    return {"events": len(events), "overlap_samples": overlaps, "overlap_by_generation": by_generation}
+
+
 def summarize(result, telemetry):
     if result["status"] != "complete":
         return {"status": result["status"], "exit_code": result.get("exit_code"),
                 **({"smaps": result["smaps"]} if "smaps" in result else {})}
+    mode = result["step"][2]
+    if mode == "long" and not long_complete(result):
+        return {"status": "failed", "reason": "長測筆數或時間紀錄不完整"}
     events = result["events"]
     markers = {row["event"]: row for row in events if row["event"] != "sample"}
     samples = [row for row in events if row["event"] == "sample"]
@@ -141,7 +159,7 @@ def summarize(result, telemetry):
         "status": "complete",
         "inferences": len(samples),
         "seconds": finish["time"] - begin["time"],
-        "latency_ms": latencies(samples),
+        "latency_ms": latencies(samples, long_run=mode == "long"),
         "ready_ms": 1000 * (ready["time"] - result["started"]),
         "idle_rss_kib": ready.get("VmRSS"),
         "peak_rss_kib": finish.get("VmHWM"),
@@ -158,7 +176,8 @@ def summarize(result, telemetry):
     }
     if "smaps" in result:
         summary["smaps"] = result["smaps"]
-    mode = result["step"][2]
+    if mode == "long" and result["step"][4] == "python":
+        summary["gc"] = gc_overlap(samples, finish["gc_events"])
     if mode == "cold":
         summary["first_ms"] = sum(samples[0][phase] for phase in PHASES)
         summary["startup_to_first_ms"] = 1000 * (samples[0]["time"] - result["started"])
