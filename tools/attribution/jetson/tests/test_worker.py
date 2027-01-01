@@ -31,6 +31,11 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.session_settings("cpu", {"I48_THREADS": "0"})
 
+    def test_phase_rows_include_page_faults_only_when_requested(self):
+        self.assertEqual(worker.phases([0, 1, 3, 6]), {
+            "preprocess_ms": 1000, "session_ms": 2000, "postprocess_ms": 3000})
+        self.assertEqual(worker.phases([0, 1, 3, 6], [5, 15, 15, 18])["minor_faults"], [10, 0, 3])
+
     def test_n8_can_use_a_shared_larger_arena_when_the_desktop_limit_fails(self):
         with patch.dict("os.environ", {"I35_N8_ARENA_BYTES": str(24 * 1024**3)}):
             self.assertEqual(worker.providers("cuda", 8)[0][1]["gpu_mem_limit"], str(24 * 1024**3))

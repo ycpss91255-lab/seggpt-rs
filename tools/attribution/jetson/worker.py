@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import resource
 import sys
 from time import perf_counter, time
 
@@ -33,6 +34,14 @@ def session_settings(ep, environ):
     if threads is not None and int(threads) < 1:
         raise ValueError("I48_THREADS 必須為正整數")
     return ep != "cpu", int(threads) if threads else None
+
+
+def phases(times, faults=None):
+    row = {phase: (end - start) * 1000
+           for phase, start, end in zip(protocol.PHASES, times, times[1:])}
+    if faults:
+        row["minor_faults"] = [end - start for start, end in zip(faults, faults[1:])]
+    return row
 
 
 def measure(mode, infer, emit, *, begin=lambda: None):
@@ -89,18 +98,25 @@ def main():
     audit = {"provider_options": session.get_provider_options()} if os.getenv("I48_AUDIT") else {}
     event("ready", pid=os.getpid(), ort_version=ort.__version__, **audit)
     last_mask = last_prediction = None
+    count_faults = bool(os.getenv("I48_FAULTS"))
 
     def infer():
         nonlocal last_mask, last_prediction
-        times = [perf_counter()]
+        faults = []
+
+        def mark():
+            if count_faults:
+                faults.append(resource.getrusage(resource.RUSAGE_SELF).ru_minflt)
+            return perf_counter()
+
+        times = [mark()]
         inputs = common.inputs(*images)
-        times.append(perf_counter())
+        times.append(mark())
         last_prediction, = session.run(["pred"], inputs)
-        times.append(perf_counter())
+        times.append(mark())
         last_mask = common.postprocess(last_prediction, images[0].shape)
-        times.append(perf_counter())
-        return {phase: (end - start) * 1000
-                for phase, start, end in zip(protocol.PHASES, times, times[1:])}
+        times.append(mark())
+        return phases(times, faults)
 
     measure(mode, infer, lambda row: event("sample", **row), begin=lambda: event("begin"))
     event("done")

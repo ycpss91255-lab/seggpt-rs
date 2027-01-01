@@ -28,6 +28,15 @@ fn event(name: &str, mut fields: Value) -> Result<()> {
     Ok(())
 }
 
+fn minor_faults() -> i64 {
+    // 結構由核心填寫，RUSAGE_SELF 對目前程序永遠有效。
+    unsafe {
+        let mut usage = std::mem::zeroed::<libc::rusage>();
+        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+        usage.ru_minflt
+    }
+}
+
 pub(super) fn run(args: Vec<String>) -> Result<()> {
     let [provider, prompts, mode, model] = args.as_slice() else {
         return Err("用法：--i35-worker EP N MODE MODEL".into());
@@ -104,13 +113,18 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     let mut last_mask = Vec::new();
     let mut last_prediction = Vec::new();
     let keep_prediction = std::env::var_os("I35_MASK").is_some();
+    let count_faults = std::env::var_os("I48_FAULTS").is_some();
+    let faults = || if count_faults { minor_faults() } else { 0 };
     let mut infer = || -> Result<Value> {
+        let fault_start = faults();
         let start = Instant::now();
         let prepared = Prepared::new(&case);
         let images = TensorRef::from_array_view((shape, prepared.images.as_slice()))?;
         let masks = TensorRef::from_array_view((shape, prepared.labels.as_slice()))?;
+        let fault_run = faults();
         let run = Instant::now();
         let outputs = session.run(ort::inputs!["images" => images, "masks" => masks])?;
+        let fault_post = faults();
         let post = Instant::now();
         let (pred_shape, pred) = outputs["pred"].try_extract_tensor::<f32>()?;
         if pred_shape[..] != [1, 3, SIDE as i64, SIDE as i64] {
@@ -124,14 +138,23 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
             case.target.height() as usize,
         );
         let done = Instant::now();
+        let fault_done = faults();
         if keep_prediction {
             last_prediction = pred.iter().flat_map(|value| value.to_le_bytes()).collect();
         }
-        Ok(json!({
+        let mut row = json!({
             "preprocess_ms": (run - start).as_secs_f64() * 1000.0,
             "session_ms": (post - run).as_secs_f64() * 1000.0,
             "postprocess_ms": (done - post).as_secs_f64() * 1000.0,
-        }))
+        });
+        if count_faults {
+            row["minor_faults"] = json!([
+                fault_run - fault_start,
+                fault_post - fault_run,
+                fault_done - fault_post
+            ]);
+        }
+        Ok(row)
     };
     for _ in 0..warmup {
         infer()?;
