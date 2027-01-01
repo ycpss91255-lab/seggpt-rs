@@ -105,3 +105,34 @@ class QueueTest(unittest.TestCase):
         (self.ws / "cache/target-round2/release/seggpt-http").unlink()
         self.prepare()
         self.assertEqual(self.calls, ["build.sh", "smoke.sh"] * 2)
+
+    def test_round2_order_and_independent_resume(self):
+        from tools.attribution.jetson.jp7 import queue_state
+        self.assertTrue(hasattr(queue_state, "round2"), "缺少第二階段")
+        expected = [["a1-m3.sh"], ["a6.sh"], ["m7.sh"], ["m6.sh"],
+                    ["m1.sh", "--mode", "fixed-concurrency"], ["m1.sh", "--mode", "fixed-rate"], ["m4.sh"]]
+        def run(cmd, **kwargs):
+            self.assertEqual(kwargs["env"]["SEGGPT_ROUND2_RESULTS"], str(self.v2 / "round2"))
+            self.assertTrue(kwargs["check"])
+            self.calls.append([Path(cmd[0]).name, *cmd[1:]])
+            if len(self.calls) == 6:
+                raise CalledProcessError(1, cmd)
+        with patch.object(queue_state.subprocess, "run", side_effect=run):
+            with self.assertRaises(CalledProcessError):
+                queue_state.round2(self.repo, self.v2)
+            self.assertEqual(self.calls, expected[:6])
+            queue_state.round2(self.repo, self.v2)
+            self.assertEqual(self.calls, expected[:6] + expected[5:])
+            queue_state.round2(self.repo, self.v2)
+            self.assertEqual(self.calls, expected[:6] + expected[5:])
+            marker = self.v2 / "round2/.queue/m1-fixed-rate.done"
+            marker.write_text("m1 --mode fixed-concurrency\n")
+            queue_state.round2(self.repo, self.v2)
+            self.assertEqual(self.calls, expected[:6] + expected[5:] + [expected[5]])
+
+    def test_round2_precedes_queue_done_and_failure_stops_queue(self):
+        queue = (JP7 / "queue.sh").read_text()
+        self.assertIn('queue_state round2 "$v2" ||', queue)
+        self.assertLess(queue.index('run long "'), queue.index('queue_state round2'))
+        self.assertLess(queue.index('queue_state round2'), queue.index('log QUEUE_DONE'))
+        self.assertIn('exit 1', queue.split('queue_state round2')[1].split('log QUEUE_DONE')[0])

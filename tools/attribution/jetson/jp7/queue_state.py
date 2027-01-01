@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -59,7 +60,42 @@ def prepare(repo, ws, output):
     publish(marker, revision)
 
 
+STAGES = (
+    ("a1-m3", "a1-m3"),
+    ("a6", "a6"),
+    ("m7", "m7"),
+    ("m6", "m6"),
+    ("m1-fixed-concurrency", "m1", "--mode", "fixed-concurrency"),
+    ("m1-fixed-rate", "m1", "--mode", "fixed-rate"),
+    ("m4", "m4"),
+)
+
+
+def round2(repo, output):
+    results = output / "round2"
+    state = results / ".queue"
+    state.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, SEGGPT_ROUND2_RESULTS=str(results))
+    # 各 stage 自行逐格取得量測鎖，外層不持鎖。中斷後沿用各工具的逐格續跑。
+    for name, script, *args in STAGES:
+        marker = state / f"{name}.done"
+        signature = shlex.join([script, *args])
+        if matches(marker, signature):
+            print(f"round2 {name} skip", flush=True)
+            continue
+        marker.unlink(missing_ok=True)
+        print(f"round2 {name} start", flush=True)
+        with (state / f"{name}.log").open("a") as log:
+            subprocess.run([repo / f"tools/attribution/stages/jetson/{script}.sh", *args],
+                           env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+        publish(marker, signature)
+        print(f"round2 {name} done", flush=True)
+
+
 if __name__ == "__main__":
-    if sys.argv[1] != "prepare":
-        raise SystemExit("需要 prepare")
-    prepare(Path.cwd(), Path(sys.argv[2]), Path(sys.argv[3]))
+    if sys.argv[1] == "prepare":
+        prepare(Path.cwd(), Path(sys.argv[2]), Path(sys.argv[3]))
+    elif sys.argv[1] == "round2":
+        round2(Path.cwd(), Path(sys.argv[2]))
+    else:
+        raise SystemExit("需要 prepare 或 round2")
