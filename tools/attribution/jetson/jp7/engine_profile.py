@@ -80,6 +80,12 @@ def measure(cmd, log):
 def complete(out, signature):
     try:
         result = json.loads((out / "result.json").read_text())
+        if signature[0] == "cached":
+            if result["sha256"] != signature[1]:
+                return False
+        elif (result["build_seconds"] < 0 or result["builder"] != signature[0]
+              or result["builder_level"] != 3 or result["workspace_gib"] != 2):
+            return False
         return (result["signature"] == signature and result["iterations"] > 0
                 and result["gpu_compute_median_ms"] > 0 and bool(result["clocks"])
                 and len(result["sha256"]) == 64 and (out / "timing.log").stat().st_size > 0
@@ -136,11 +142,45 @@ def build_trial(model, out, method):
                 workspace_gib=2, build_seconds=elapsed)
 
 
+def workspace_trial(model, out, gib):
+    out.mkdir(parents=True, exist_ok=True)
+    marker = out / "exit"
+    log = out / "build.log"
+    seconds = out / "seconds"
+    signature = out / "signature"
+    spec = json.dumps([sha256(model), 8, 3, gib])
+    if (marker.is_file() and marker.read_text().strip() == "0"
+            and signature.is_file() and signature.read_text() == spec
+            and seconds.is_file() and seconds.stat().st_size and log.is_file() and log.stat().st_size):
+        return
+    marker.unlink(missing_ok=True)
+    signature.write_text(spec)
+    with TemporaryDirectory(dir=out) as tmp, log.open("w") as stream:
+        cmd = [sys.executable, "-m", "tools.attribution.jetson.context", "8", tmp,
+               str(Path(tmp) / "wrapped"), "--build", str(model), "--builder-level", "3",
+               "--workspace-gib", str(gib)]
+        start = monotonic()
+        try:
+            subprocess.run(cmd, stdout=stream, stderr=subprocess.STDOUT, check=True)
+            engine(Path(tmp))
+        except subprocess.CalledProcessError as error:
+            marker.write_text(f"{error.returncode}\n")
+            raise
+        finally:
+            seconds.write_text(f"{monotonic() - start}\n")
+    marker.write_text("0\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--builder", choices=("ort", "trtexec"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--workspace", type=int, choices=(3, 4))
+    mode.add_argument("--builder", choices=("ort", "trtexec"))
     args = parser.parse_args()
+    if args.workspace:
+        workspace_trial(Path("/ws/output/onnx/seggpt_n8.onnx"), args.output, args.workspace)
+        return
     if args.builder:
         build_trial(Path("/ws/output/onnx/seggpt_n1.onnx"), args.output, args.builder)
         return

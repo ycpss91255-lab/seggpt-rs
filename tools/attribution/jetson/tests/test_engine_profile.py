@@ -92,3 +92,33 @@ class EngineTest(unittest.TestCase):
                     self.engine.build_trial(model, self.root / "failed", "ort")
             self.assertFalse((self.root / "failed/result.json").exists())
             self.assertFalse(list(self.root.rglob("*.engine")))
+
+    def test_workspace_failure_and_resume(self):
+        self.assertTrue(hasattr(self.engine, "workspace_trial"))
+        model = self.root / "model"
+        model.write_bytes(b"onnx")
+        out = self.root / "ws3"
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd[-2:], ["--workspace-gib", "3"])
+            kwargs["stdout"].write("verbose")
+            (Path(cmd[cmd.index("8") + 1]) / "n8.engine").write_bytes(b"built")
+        with patch.object(self.engine.subprocess, "run", side_effect=run) as build:
+            self.engine.workspace_trial(model, out, 3)
+            self.engine.workspace_trial(model, out, 3)
+            build.assert_called_once()
+            (out / "exit").write_text("1")
+            build.side_effect = self.engine.subprocess.CalledProcessError(2, "context")
+            with self.assertRaises(self.engine.subprocess.CalledProcessError):
+                self.engine.workspace_trial(model, out, 3)
+            self.assertEqual((out / "exit").read_text().strip(), "2")
+            self.assertFalse(list(out.rglob("*.engine")))
+
+    def test_incomplete_trial_must_not_skip(self):
+        out = self.root
+        (out / "timing.log").write_text("run")
+        (out / "profile.json").write_text("[{}]")
+        spec = ["ort", "a" * 64, 3, 2, *self.engine.TIMING]
+        result = dict(signature=spec, sha256="a" * 64, clocks=[[1, 2, 3]], iterations=10,
+                      gpu_compute_median_ms=600)
+        (out / "result.json").write_text(json.dumps(result))
+        self.assertFalse(self.engine.complete(out, spec))

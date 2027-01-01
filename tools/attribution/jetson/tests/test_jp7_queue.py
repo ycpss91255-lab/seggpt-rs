@@ -176,3 +176,21 @@ class QueueTest(unittest.TestCase):
                 queue_state.b1(*args, "prewarm", "I35_CPU_PREWARM_MS=50")
             queue_state.b1(*args, "main-ref", "")
             self.assertTrue(list((self.v2 / "b1-archive").iterdir()))
+
+    def test_second_phase_sequence_and_lock(self):
+        queue = (JP7 / "queue.sh").read_text()
+        self.assertIn("for w in 3 4; do", queue)
+        order = ["queue_state prepare", "run main-ref", "run prewarm", "engine_task trtexec-ort-n1",
+                 "for builder in ort trtexec", "for trial in 1 2 3", "for w in 3 4", "run smaps",
+                 "run long", "queue_state round2", "log QUEUE_DONE"]
+        positions = [queue.index(key) for key in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('locked 60 "$name"', queue)
+        self.assertIn('engine_task "trt-n8-workspace/ws$w" --workspace "$w"', queue)
+        self.assertIn("flock 8 || exit 1", queue)
+
+    def test_b1_lock_and_image(self):
+        queue = (JP7 / "queue.sh").read_text()
+        self.assertIn('SEGGPT_JETSON_IMAGE=$image', queue)
+        for name in ("matrix.sh", "smoke.sh"):
+            self.assertIn("flock 8 || exit 1", (JP7 / name).read_text())

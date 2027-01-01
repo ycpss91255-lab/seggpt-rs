@@ -50,7 +50,7 @@ for item in ${SEGGPT_CONTROL_ENV:-}; do control+=(-e "$item"); done
 for group in $groups; do
   ep=${group%%:*}; n=${group##*:}
   while :; do
-    exec 8>"$ws/cache/measure.lock"; flock 8
+    exec 8>"$ws/cache/measure.lock" || exit 1; flock 8 || exit 1
     printf 'issue=#46 start=%s expected_end=%s task=matrix %s %s N=%s\n' "$(date -Iseconds)" \
       "$(date -Iseconds -d "+$([ "$n" = 8 ] && echo 150 || echo 60) min")" "$(basename "$out")" "$ep" "$n" > "$ws/cache/measure.owner"
     gate && break

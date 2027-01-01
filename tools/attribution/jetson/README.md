@@ -27,3 +27,28 @@ python3 -m tools.attribution.jetson.summary OUTPUT
 ```sh
 python3 -m tools.attribution.jetson.public_data OUTPUT i35-jetson-attribution.tar.gz
 ```
+
+### JP7 第二階段
+
+主矩陣完成後，重新啟動同一個 `jp7/queue.sh`。預設執行第二階段，僅續跑第一階段可設
+`SEGGPT_QUEUE_PHASE=1`。JP7 冒煙由腳本明確提供 `I46_BUILDER_LEVEL=3`，此值是建置設定，
+SHA-256 則來自實際載入的 engine 檔案。直接使用 runner 的 TensorRT 冒煙也須提供該設定。
+
+B1 先跑 main-ref，再跑 prewarm。兩者共用同版 worker、映像及 CUDA N=1、8，各模式六對。
+prewarm 設定 `I35_CPU_PREWARM_MS=50`，推論執行緒在每筆計時前忙等。
+`prewarm_cpu`、`prewarm_cpu_khz` 是忙等前讀值；`pre_cpu_khz`、`post_cpu_khz` 分別是前處理
+開始前與結束後讀值。忙等會影響程序總時間。頻率分箱僅描述關聯，不能單獨證明因果。
+
+在 repo 根目錄指定結果根目錄為 `v2` 後可單獨彙整 B1：
+
+```bash
+for group in main-ref prewarm; do
+  python3 -m tools.attribution.jetson.summary "$v2/$group/raw" > "$v2/$group/summary.json"
+done
+python3 -m tools.attribution.jetson.compare "$v2" --control prewarm
+```
+
+接著載入現用 N=1 engine，再由 ORT 及 trtexec 各獨立建置三次。建置秒數為整個建置命令的耗時。
+計時固定零暖機、十次迭代，另跑逐層 profile。以首次推論起訖訊息和 trace 長度的交集篩選
+GPU／EMC 時脈，時間以啟動量測後的秒數表示。每次結果保留 SHA、統計、時脈、log 與逐層
+profile。臨時 engine 於該次結束清除。N=8 補測 ws3、ws4 後依序執行 smaps、long、round-2。
