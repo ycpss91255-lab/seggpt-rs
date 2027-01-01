@@ -7,6 +7,8 @@
 python3 -B -m tools.trt_compare.runner build   --workspace <jetson-workspace> --onnx <onnx>
 python3 -B -m tools.trt_compare.runner latency --workspace <jetson-workspace> --onnx <onnx>
 python3 -B -m tools.trt_compare.runner sustain --workspace <jetson-workspace> --onnx <onnx> --prompts 1 --repeats 2
+# 以 seggpt_rs 相同的 2 GiB workspace 上限重建，保留 verbose log
+python3 -B -m tools.trt_compare.runner limited  --workspace <jetson-workspace> --onnx <onnx> --repeats 1
 # 建置失敗時，另外保留 verbose log
 python3 -B -m tools.trt_compare.runner diagnose --workspace <jetson-workspace> --onnx <onnx> --prompts 8 --repeats 1
 
