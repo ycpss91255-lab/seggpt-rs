@@ -2,6 +2,7 @@
 
 import ctypes
 import os
+import weakref
 from ctypes import POINTER, byref, c_char_p, c_int, c_int64, c_size_t, c_void_p
 
 
@@ -69,19 +70,27 @@ class Session:
         names = (c_char_p * len(inputs))(*(name.encode() for name in inputs))
         values = (c_void_p * len(inputs))()
         output = c_void_p()
-        for index, array in enumerate(inputs.values()):
-            shape = (c_int64 * array.ndim)(*array.shape)
-            self.call("CreateTensorWithDataAsOrtValue", self.memory, c_void_p(array.ctypes.data),
-                      c_size_t(array.nbytes), shape, c_size_t(array.ndim), c_int(1),
-                      byref(values, index * ctypes.sizeof(c_void_p)))
-        self.call("Run", self.session, None, names, values, c_size_t(len(inputs)),
-                  (c_char_p * 1)(b"pred"), c_size_t(1), byref(output))
-        data = c_void_p()
-        self.call("GetTensorMutableData", output, byref(data))
-        # 複製後即可釋放 OrtValue，與 InferenceSession 回傳獨立陣列的語意相同。
-        size = int(np.prod(OUTPUT_SHAPE))
-        result = np.ctypeslib.as_array(ctypes.cast(data, POINTER(ctypes.c_float)), (size,))
-        result = result.reshape(OUTPUT_SHAPE).copy()
-        for value in (*values, output):
-            self.function(API["ReleaseValue"], None)(c_void_p(value) if isinstance(value, int) else value)
-        return result
+        try:
+            for index, array in enumerate(inputs.values()):
+                shape = (c_int64 * array.ndim)(*array.shape)
+                self.call("CreateTensorWithDataAsOrtValue", self.memory, c_void_p(array.ctypes.data),
+                          c_size_t(array.nbytes), shape, c_size_t(array.ndim), c_int(1),
+                          byref(values, index * ctypes.sizeof(c_void_p)))
+            self.call("Run", self.session, None, names, values, c_size_t(len(inputs)),
+                      (c_char_p * 1)(b"pred"), c_size_t(1), byref(output))
+            data = c_void_p()
+            self.call("GetTensorMutableData", output, byref(data))
+            buffer = (ctypes.c_float * int(np.prod(OUTPUT_SHAPE))).from_address(data.value)
+            # 切片也持有底層緩衝區，最後一個檢視消失後才能釋放輸出。
+            weakref.finalize(buffer, self.release, output)
+            output = None
+            return np.frombuffer(buffer, dtype=np.float32).reshape(OUTPUT_SHAPE)
+        finally:
+            for value in values:
+                if value:
+                    self.release(c_void_p(value))
+            if output:
+                self.release(output)
+
+    def release(self, value):
+        self.function(API["ReleaseValue"], None)(value)

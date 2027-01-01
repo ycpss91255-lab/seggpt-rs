@@ -1,4 +1,5 @@
 import ctypes
+import importlib.util
 import unittest
 
 from tools.attribution.dgx import capi
@@ -21,3 +22,26 @@ class CapiTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no kernel"):
             capi.check(function, 7)
         self.assertEqual(released, [7])
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "需要量測容器的 NumPy")
+    def test_output_and_views_keep_the_ort_value_alive(self):
+        import numpy as np
+
+        released = []
+        storage = np.ones(capi.OUTPUT_SHAPE, np.float32)
+        session = capi.Session.__new__(capi.Session)
+        session.session = session.memory = None
+        session.function = lambda *_: lambda value: released.append(value.value)
+
+        def call(name, *args):
+            address = {"CreateTensorWithDataAsOrtValue": 1, "Run": 2, "GetTensorMutableData": storage.ctypes.data}
+            ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_void_p))[0] = address[name]
+
+        session.call = call
+        result = session.run({"images": storage})
+        self.assertTrue(np.shares_memory(result, storage))
+        view = result[0, 1:]
+        del result
+        self.assertEqual(released, [1])
+        del view
+        self.assertEqual(released, [1, 2])
