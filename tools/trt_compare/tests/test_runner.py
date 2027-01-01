@@ -33,7 +33,7 @@ class RunnerTest(unittest.TestCase):
         self.config = runner.Config(
             onnx=self.root / "onnx", engine=self.root / "engine", raw=self.root / "raw",
             lock=self.root / "measure.lock", owner=self.root / "measure.owner",
-            docker=str(docker), settle_seconds=0.1,
+            docker=str(docker), settle_seconds=0.1, yield_seconds=0.1,
             telemetry=["sh", "-c", "while echo RAM 1/2MB; do sleep 0.05; done"])
         for path in (self.config.onnx, self.config.engine):
             path.mkdir()
@@ -95,6 +95,26 @@ class RunnerTest(unittest.TestCase):
             fcntl.flock(other, fcntl.LOCK_UN)
         os.waitpid(pid, 0)
         self.assertEqual(len(self.calls()), 1)
+
+    def test_waiting_user_gets_the_lock_between_rounds(self):
+        ready, finish = self.root / "ready", self.root / "finish"
+        pid = os.fork()
+        if not pid:
+            try:
+                while not self.config.owner.exists():
+                    time.sleep(0.005)
+                with self.config.lock.open("a") as other:
+                    fcntl.flock(other, fcntl.LOCK_EX)
+                    ready.write_text(str(len(self.calls())))
+                    time.sleep(0.2)
+                    finish.write_text(str(len(self.calls())))
+            finally:
+                os._exit(0)
+        groups = [[("build", 1, repeat, "trt10")] for repeat in (1, 2, 3)]
+        runner.run_all(self.config, groups, 60)
+        os.waitpid(pid, 0)
+        self.assertEqual((ready.read_text(), finish.read_text()), ("1", "1"))
+        self.assertEqual(len(self.calls()), 3)
 
 
 if __name__ == "__main__":

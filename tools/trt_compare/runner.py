@@ -30,6 +30,7 @@ class Config:
     docker: str = "docker"
     telemetry: tuple = ("tegrastats", "--interval", "500")
     settle_seconds: float = 1
+    yield_seconds: float = 5
 
 
 def read(path):
@@ -166,6 +167,14 @@ def run_round(config, steps, expected_seconds):
             run_cell(config, step)
 
 
+def run_all(config, groups, expected_seconds):
+    """flock 不保證先到先得，輪與輪之間要停一下，等候中的共用者才拿得到鎖。"""
+    for index, steps in enumerate(groups):
+        if index:
+            sleep(config.yield_seconds)
+        run_round(config, steps, expected_seconds)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=EXPECTED_SECONDS)
@@ -178,8 +187,7 @@ def main():
     config = Config(onnx=args.onnx.resolve(), engine=root / "i47/engine", raw=root / "i47/raw",
                     lock=root / "cache/measure.lock", owner=root / "cache/measure.owner")
     config.engine.mkdir(parents=True, exist_ok=True)
-    for steps in rounds(args.kind, args.prompts, args.repeats):
-        run_round(config, steps, EXPECTED_SECONDS[args.kind])
+    run_all(config, rounds(args.kind, args.prompts, args.repeats), EXPECTED_SECONDS[args.kind])
 
 
 if __name__ == "__main__":
