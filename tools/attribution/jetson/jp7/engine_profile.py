@@ -1,0 +1,119 @@
+"""以同一份 TensorRT engine 取得計時、逐層 profile 及計時窗內時脈。"""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+from threading import Event, Thread
+from time import monotonic
+
+from tools.attribution.jetson.runner import sha256
+
+
+TRT = "/usr/src/tensorrt/bin/trtexec"
+TIMING = ["--warmUp=0", "--duration=0", "--iterations=10", "--dumpProfile", "--separateProfileRun"]
+DEVFREQ = Path("/sys/class/devfreq")
+
+
+def parse(lines, samples):
+    start = end = seconds = iterations = median = None
+    for timestamp, line in lines:
+        if "Starting inference" in line:
+            if start is not None:
+                break
+            start = timestamp
+        if start is None:
+            continue
+        trace = re.search(r"Timing trace has (\d+) queries over ([\d.]+) s", line)
+        if trace:
+            iterations, seconds = int(trace[1]), float(trace[2])
+            end = timestamp
+        compute = re.search(r"GPU Compute Time:.*?median\s*=\s*([\d.]+) ms", line)
+        if compute:
+            median = float(compute[1])
+            break
+    if not all((iterations, seconds, median)) or end <= start:
+        raise ValueError("缺少有效 trtexec 計時窗或 GPU compute 統計")
+    # 暖機設為零。首尾訊息各可能含額外開銷，僅留兩種對齊方式的交集。
+    lo, hi = max(start, end - seconds), min(end, start + seconds)
+    clocks = [row for row in samples if lo < row[0] < hi and all(row[1:])]
+    if not clocks:
+        raise ValueError("計時窗內缺少 GPU／EMC 時脈")
+    return dict(iterations=iterations, gpu_compute_median_ms=median, trace_seconds=seconds,
+                window_s=[lo, hi], clock_columns=["elapsed_s", "gpu_hz", "emc_hz"], clocks=clocks)
+
+
+def measure(cmd, log):
+    lines, samples = [], []
+    stop = Event()
+    origin = monotonic()
+
+    def sample():
+        while not stop.is_set():
+            try:
+                gpu, emc = (int((DEVFREQ / device / "cur_freq").read_text())
+                            for device in ("17000000.gpu", "bwmgr"))
+                samples.append((monotonic() - origin, gpu, emc))
+            except (OSError, ValueError):
+                pass
+            stop.wait(0.1)
+
+    with log.open("w") as stream, subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+        thread = Thread(target=sample)
+        thread.start()
+        try:
+            for line in process.stdout:
+                lines.append((monotonic() - origin, line))
+                stream.write(line)
+            if process.wait():
+                raise subprocess.CalledProcessError(process.returncode, cmd)
+        finally:
+            stop.set()
+            thread.join()
+    return parse(lines, samples)
+
+
+def complete(out, signature):
+    try:
+        result = json.loads((out / "result.json").read_text())
+        return (result["signature"] == signature and result["iterations"] > 0
+                and result["gpu_compute_median_ms"] > 0 and bool(result["clocks"])
+                and len(result["sha256"]) == 64 and (out / "timing.log").stat().st_size > 0
+                and bool(json.loads((out / "profile.json").read_text())))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def profile(source, out, signature, **metadata):
+    marker = out / "result.json"
+    marker.unlink(missing_ok=True)
+    layers = out / "profile.json"
+    layers.unlink(missing_ok=True)
+    digest = sha256(source)
+    cmd = [TRT, f"--loadEngine={source}", *TIMING, f"--exportProfile={layers}"]
+    data = measure(cmd, out / "timing.log")
+    if not json.loads(layers.read_text()) or sha256(source) != digest:
+        raise ValueError("逐層 profile 為空或量測期間 engine 改變")
+    temp = out / "result.tmp"
+    temp.write_text(json.dumps(dict(signature=signature, sha256=digest, **data, **metadata), indent=2) + "\n")
+    temp.replace(marker)
+
+
+def cached(link, out):
+    source = link.resolve(strict=True)
+    out.mkdir(parents=True, exist_ok=True)
+    signature = ["cached", sha256(source), *TIMING]
+    if not complete(out, signature):
+        profile(source, out, signature)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    cached(Path("/ws/cache/models/engine_n1.engine"), args.output)
+
+
+if __name__ == "__main__":
+    main()

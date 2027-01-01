@@ -43,6 +43,16 @@ baseline=(--mode warm --mode cold --warm-pairs 6 --cold-pairs 6)
 run main-ref "cuda:1 cuda:8" "" "${baseline[@]}"
 run prewarm "cuda:1 cuda:8" "I35_CPU_PREWARM_MS=50" "${baseline[@]}"
 
+engine_task() {
+  local name=$1; shift
+  locked 60 "$name" docker run --rm --label seggpt.local=i46 -v "$ws:/ws" -v "$repo:/repo:ro" \
+    -w /repo --device nvidia.com/gpu=all --network none "$img" \
+    python3 -m tools.attribution.jetson.jp7.engine_profile "/ws/output/i46-v2/$name" "$@" || {
+    log "engine $name failed"; exit 1
+  }
+}
+engine_task trtexec-ort-n1
+
 # TensorRT N=8：同一 level 3，只改 workspace 上限（2／8／16 GiB、不設上限）；保留完整 verbose log。
 for w in 2 8 16 0; do
   d=$v2/trt-n8-workspace/ws$w; [ -f "$d/exit" ] && continue; mkdir -p "$d"
