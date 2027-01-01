@@ -15,6 +15,8 @@ python3 -B -m tools.trt_compare.runner tf32latency --workspace <jetson-workspace
 # 建置失敗時，另外保留 verbose log
 python3 -B -m tools.trt_compare.runner diagnose --workspace <jetson-workspace> --onnx <onnx> --prompts 8 --repeats 1
 
+python3 -B -m tools.trt_compare.outputs --workspace <jetson-workspace>
+
 python3 -B -m tools.trt_compare.summary <jetson-workspace>/i47/raw > summary.json
 python3 -B -m tools.trt_compare.public_data <jetson-workspace>/i47/raw data.tar.gz --omit <主機名稱>
 ```
@@ -26,5 +28,5 @@ python3 -B -m tools.trt_compare.public_data <jetson-workspace>/i47/raw data.tar.
 測試：
 
 ```bash
-python3 -B -m unittest tools.trt_compare.tests.test_{protocol,runner,summary,public_data}
+python3 -B -m unittest tools.trt_compare.tests.test_{protocol,runner,summary,public_data,outputs}
 ```
