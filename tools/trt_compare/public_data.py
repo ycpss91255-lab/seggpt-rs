@@ -8,7 +8,7 @@ import tarfile
 
 
 PUBLIC_FILES = {"result.json", "signals.jsonl", "trtexec.log", "times.json",
-                "onnx.sha256", "summary.json"}
+                "onnx.sha256", "summary.json", "outputs.json"}
 PATTERNS = (
     (re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"), "<gpu>"),
     (re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])"), "<address>"),

@@ -52,6 +52,10 @@ class PublicDataTest(unittest.TestCase):
         files = self.packed(**{"trt10-n1.plan": "weights", "notes.txt": "x", "times.json": "[]"})
         self.assertEqual(list(files), ["raw/build-n1-r1-trt10/times.json"])
 
+    def test_output_comparison_is_published_without_raw_tensors(self):
+        files = self.packed(**{"outputs.json": "{}", "trt10.json": "[]"})
+        self.assertEqual(list(files), ["raw/build-n1-r1-trt10/outputs.json"])
+
 
 if __name__ == "__main__":
     unittest.main()
