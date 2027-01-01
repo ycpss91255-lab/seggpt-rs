@@ -6,12 +6,21 @@ from rust.jetson.deployment_summary import percentile
 PHASES = ("preprocess_ms", "session_ms", "postprocess_ms")
 
 
-def plan():
+def pair_count(value):
+    count = int(value)
+    if count <= 0 or count % 2:
+        raise ValueError("配對數必須是正偶數")
+    return count
+
+
+def plan(warm_pairs=4, cold_pairs=6):
+    warm_pairs = pair_count(warm_pairs)
+    cold_pairs = pair_count(cold_pairs)
     runs = []
     for ep in ("cuda", "tensorrt"):
         for n in (1, 2, 4, 8):
             # 偶數對，先後順序各半（#46 審查 m4）。
-            for mode, pairs in (("warm", 4), ("cold", 6)):
+            for mode, pairs in (("warm", warm_pairs), ("cold", cold_pairs)):
                 for pair in range(1, pairs + 1):
                     languages = ("python", "rust") if pair % 2 else ("rust", "python")
                     runs.extend((ep, n, mode, pair, language) for language in languages)

@@ -10,7 +10,7 @@ from threading import Event, Thread
 from time import monotonic, sleep, time, time_ns
 
 from tools.attribution.cpu_usage import process_tree_ticks
-from tools.attribution.jetson.protocol import plan
+from tools.attribution.jetson.protocol import pair_count, plan
 
 UTMP = Path("/host/utmp")
 EMC = Path("/sys/class/devfreq/bwmgr/cur_freq")
@@ -228,12 +228,14 @@ def main():
     parser.add_argument("--ep", choices=("cuda", "tensorrt"))
     parser.add_argument("--n", type=int, choices=(1, 2, 4, 8), action="append")
     parser.add_argument("--mode", choices=("warm", "cold", "sustain"), action="append")
+    parser.add_argument("--warm-pairs", type=pair_count, default=4)
+    parser.add_argument("--cold-pairs", type=pair_count, default=6)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--clocks", type=Path)
     parser.add_argument("--cpuset", type=cpuset, help="兩端 worker 綁定的核心，例如 4-7（核心綁定對照）")
     args = parser.parse_args()
 
-    steps = plan()
+    steps = plan(args.warm_pairs, args.cold_pairs)
     if args.smoke:
         steps = [(ep, n, "smoke", 1, language) for ep in ("cuda", "tensorrt")
                  for n in (1, 2, 4, 8) for language in ("python", "rust")]

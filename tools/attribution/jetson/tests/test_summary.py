@@ -67,3 +67,25 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(clocks["emc_mhz"], {"p50": 3199.0, "min": 2133.0, "max": 3199.0, "count": 3})
         self.assertEqual(clocks["cores"], [4, 5])
         self.assertIsNone(summary.inference_clocks([{"preprocess_ms": 1}]))
+
+    def test_extended_pair_intervals(self):
+        from statistics import stdev
+        from math import sqrt
+        for n, critical in ((8, 2.364624), (10, 2.262157), (100, 1.984217)):
+            try:
+                result = summary.interval(range(n))
+            except KeyError:
+                self.fail(f"無法彙整 {n} 對")
+            self.assertAlmostEqual((result["ci95"][1] - result["mean"]) * sqrt(n)
+                                   / stdev(range(n)), critical, places=5)
+
+    def test_summary_includes_extra_pairs_without_flags(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        with TemporaryDirectory() as raw, patch("sys.argv", ["summary", raw]), patch("builtins.print") as output:
+            (Path(raw) / "cuda-n1-warm-8-rust").mkdir()
+            summary.main()
+            steps = [row["step"] for row in json.loads(output.call_args.args[0])["runs"]]
+            self.assertIn(["cuda", 1, "warm", 8, "rust"], steps)

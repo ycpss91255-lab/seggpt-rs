@@ -16,15 +16,30 @@ from tools.attribution.jetson.protocol import PHASES, latencies, plan
 from tools.attribution.jetson.runner import host_reading
 
 
-# 主矩陣各格為暖機 4 對、冷啟動 6 對；#35 與 #46 首輪為 3／5 對。
-T95 = {1: 12.706205, 2: 4.302653, 3: 3.182446, 4: 2.776445, 5: 2.570582}
+# Student t 雙尾 95% 臨界值，索引為自由度。
+T95 = (None, 12.706205, 4.302653, 3.182446, 2.776445, 2.570582,
+       2.446912, 2.364624, 2.306004, 2.262157, 2.228139,
+       2.200985, 2.178813, 2.160369, 2.144787, 2.131450,
+       2.119905, 2.109816, 2.100922, 2.093024, 2.085963,
+       2.079614, 2.073873, 2.068658, 2.063899, 2.059539,
+       2.055529, 2.051831, 2.048407, 2.045230, 2.042272)
+
+
+def critical_value(df):
+    if df < len(T95):
+        return T95[df]
+    # 大自由度採 Cornish-Fisher 展開。
+    z = 1.95996398454
+    return (z + (z**3 + z) / (4 * df)
+            + (5*z**5 + 16*z**3 + 3*z) / (96 * df**2)
+            + (3*z**7 + 19*z**5 + 17*z**3 - 15*z) / (384 * df**3))
 
 
 def interval(values):
     average = mean(values) if values else None
     bounds = None
     if len(values) >= 2:
-        margin = T95[len(values) - 1] * stdev(values) / sqrt(len(values))
+        margin = critical_value(len(values) - 1) * stdev(values) / sqrt(len(values))
         bounds = [average - margin, average + margin]
     return {"count": len(values), "mean": average, "ci95": bounds}
 
@@ -203,7 +218,15 @@ def main():
     warm_samples = defaultdict(list)
     path = args.raw / "host-tegrastats.tsv"
     host = [item for line in path.read_text().splitlines() if (item := host_reading(line))] if path.is_file() else []
-    for step in plan():
+    # 舊資料沿用 4／6，續跑中的奇數尾對也要列出下一對。
+    counts = {"warm": 4, "cold": 6}
+    for directory in args.raw.glob("*-n*-*-*-*"):
+        match = re.fullmatch(r"(?:cuda|tensorrt)-n[1248]-(warm|cold)-([0-9]+)-(?:rust|python)", directory.name)
+        if match:
+            mode, number = match.groups()
+            pair = int(number)
+            counts[mode] = max(counts[mode], pair + pair % 2)
+    for step in plan(counts["warm"], counts["cold"]):
         ep, n, mode, pair, language = step
         directory = args.raw / f"{ep}-n{n}-{mode}-{pair}-{language}"
         result_path = directory / "result.json"

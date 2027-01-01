@@ -71,3 +71,13 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(runner.cpuset("0,2,8-9"), {0, 2, 8, 9})
         with self.assertRaises(ValueError):
             runner.cpuset("7-4")
+
+    def test_pair_options_reach_runner(self):
+        from unittest.mock import patch
+        argv = ["runner", ".", ".", ".", "--warm-pairs", "8", "--cold-pairs", "10"]
+        with patch("sys.argv", argv), patch.object(runner, "plan", return_value=[]) as plan:
+            try:
+                runner.main()
+            except SystemExit as error:
+                self.fail(f"配對參數解析失敗 {error}")
+            plan.assert_called_once_with(8, 10)

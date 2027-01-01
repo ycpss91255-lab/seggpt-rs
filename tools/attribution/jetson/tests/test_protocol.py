@@ -28,3 +28,17 @@ class ProtocolTest(unittest.TestCase):
         ])
         self.assertEqual(observed["end_to_end_ms"]["p50"], 15)
         self.assertAlmostEqual(observed["end_to_end_ms"]["p99"], 17.94)
+
+    def test_custom_pairs_balance_every_group(self):
+        import inspect
+        self.assertIn("warm_pairs", inspect.signature(protocol.plan).parameters)
+        for count in (6, 8, 10):
+            steps = protocol.plan(count, 8)
+            for ep in ("cuda", "tensorrt"):
+                for n in (1, 2, 4, 8):
+                    for mode, pairs in (("warm", count), ("cold", 8)):
+                        rows = [s[4] for s in steps if s[:3] == (ep, n, mode)]
+                        self.assertEqual(rows, ["python", "rust", "rust", "python"] * (pairs // 2))
+        for counts in ((5, 6), (6, 7), (0, 6), (6, -2)):
+            with self.assertRaises(ValueError):
+                protocol.plan(*counts)
