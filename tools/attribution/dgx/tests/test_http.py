@@ -2,6 +2,7 @@ import socket
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tools.attribution.dgx import http_load, http_runner, http_service
@@ -45,6 +46,15 @@ class HttpTests(unittest.TestCase):
             self.assertLess(row["second"], 1)
             self.assertGreater(row["latency_ms"], 0)
             self.assertGreater(row["completed_second"], row["second"])
+
+    def test_requests_are_spread_evenly_over_worker_addresses(self):
+        seen = []
+        with patch.object(http_load, "post", side_effect=lambda url, *_: seen.append(url) or time.sleep(0.01) or 200):
+            http_load.run(["a", "b"], b"", rate=10, duration=1, parallel=4, timeout=1)
+            self.assertEqual((seen.count("a"), seen.count("b")), (5, 5))
+            seen.clear()
+            http_load.run(["a", "b"], b"", rate=None, duration=1, parallel=2, timeout=1)
+        self.assertTrue(0.8 < seen.count("a") / seen.count("b") < 1.25)
 
     def test_minutes(self):
         rows = [dict(second=59, completed_second=end, latency_ms=ms, status=200)
@@ -140,6 +150,13 @@ class AdmissionTests(unittest.TestCase):
                 reply = b""
         self.assertIn(b" 429 ", reply)
 
+    def test_python_service_sends_encoded_bodies_unchanged(self):
+        url = self.serve(http_service.server(0, 1, lambda *_: b'{"mask":[true]}'))
+        from urllib.request import Request, urlopen
+        body = http_load.multipart(b"t", [b"r"], [b"m"])
+        with urlopen(Request(url, data=body, headers={"Content-Type": http_load.CONTENT_TYPE}), timeout=2) as reply:
+            self.assertEqual(reply.read(), b'{"mask":[true]}')
+
     def test_python_service_rejects_a_second_inference_like_rust(self):
         seen = []
 
@@ -166,6 +183,24 @@ class HttpRunnerTests(unittest.TestCase):
             self.assertEqual(first[:3], second[:3])
             self.assertEqual({first[3], second[3]}, {"python", "rust"})
         self.assertEqual({row[3] for row in services[::8]}, {"python", "rust"})
+
+    def test_worker_plan_compares_three_versions_per_round(self):
+        services = http_runner.worker_plan()
+        for ep in ("cuda", "tensorrt"):
+            for workers in (2, 4):
+                for pair in (1, 2, 3):
+                    self.assertEqual({row[3] for row in services if row[:3] == (pair, ep, workers)},
+                                     {"baseline", "optimized", "rust"})
+        self.assertEqual(len(services), 36)
+
+    def test_each_worker_listens_on_its_own_port(self):
+        from pathlib import Path
+        rows = http_runner.fleet("cuda", 1, "optimized", 2, Path("/m"), Path("/b"))
+        self.assertEqual([bind for _, bind in rows], ["127.0.0.1:18888", "127.0.0.1:18889"])
+        self.assertEqual([command[command.index("--port") + 1] for command, _ in rows], ["18888", "18889"])
+        self.assertTrue(all("--optimized" in command for command, _ in rows))
+        rust = http_runner.fleet("cuda", 1, "rust", 2, Path("/m"), Path("/b"))
+        self.assertEqual([command[0] for command, _ in rust], ["/b/seggpt-http"] * 2)
 
     def test_shared_rate_is_eighty_percent_of_the_slower_service(self):
         self.assertEqual(http_runner.shared_rate({"python": 2.5, "rust": 3.0}), 2.0)

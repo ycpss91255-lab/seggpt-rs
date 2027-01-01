@@ -68,14 +68,15 @@ def run(url, body, *, rate=None, duration, parallel, timeout):
     if (rate is not None and (not math.isfinite(rate) or rate <= 0)
             or not math.isfinite(timeout) or min(duration, parallel, timeout) <= 0):
         raise ValueError("rate, duration, parallelism and timeout must be positive")
+    urls = [url] if isinstance(url, str) else url
     rows = []
     pending = set()
 
-    def send(second):
+    def send(second, address):
         sent = monotonic()
         row = {"second": second, "dispatch_second": sent - start}
         try:
-            row["status"] = post(url, body, timeout)
+            row["status"] = post(address, body, timeout)
         except TimeoutError:
             row["status"] = "timeout"
         except (OSError, IndexError, ValueError):
@@ -85,11 +86,11 @@ def run(url, body, *, rate=None, duration, parallel, timeout):
         row["latency_ms"] = 1000 * (finished - sent)
         return row
 
-    def continuous():
+    def continuous(address):
         samples = []
         while (second := monotonic() - start) < duration:
             attempts = 1
-            while (row := send(second))["status"] == 429 and monotonic() - start < duration:
+            while (row := send(second, address))["status"] == 429 and monotonic() - start < duration:
                 sleep(BACKOFF)
                 attempts += 1
             # 延遲從第一次送出算起，包含服務忙碌時的重試。
@@ -100,7 +101,7 @@ def run(url, body, *, rate=None, duration, parallel, timeout):
     with ThreadPoolExecutor(max_workers=parallel) as workers:
         start = monotonic()
         if rate is None:
-            tasks = [workers.submit(continuous) for _ in range(parallel)]
+            tasks = [workers.submit(continuous, urls[index % len(urls)]) for index in range(parallel)]
             for task in tasks:
                 rows.extend(task.result())
             return sorted(rows, key=lambda row: row["second"])
@@ -112,7 +113,7 @@ def run(url, body, *, rate=None, duration, parallel, timeout):
             rows.extend(future.result() for future in done)
             pending.difference_update(done)
             if len(pending) < parallel:
-                pending.add(workers.submit(send, second))
+                pending.add(workers.submit(send, second, urls[index % len(urls)]))
             else:
                 rows.append({"second": second, "status": "client-capacity",
                              "completed_second": None, "latency_ms": None})
@@ -123,7 +124,8 @@ def run(url, body, *, rate=None, duration, parallel, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url", default="http://127.0.0.1:8888/infer")
+    parser.add_argument("--url", nargs="+", default=["http://127.0.0.1:8888/infer"],
+                        help="每個 worker 一個網址，依序平均分派")
     parser.add_argument("--body", type=Path, required=True)
     parser.add_argument("--rate", type=float, help="省略時以固定並行數連續送出請求")
     parser.add_argument("--duration", type=int, required=True)

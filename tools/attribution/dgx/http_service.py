@@ -34,7 +34,7 @@ def server(port, n, infer):
             return True
 
         def respond(self, status, result):
-            body = json.dumps(result, separators=(",", ":")).encode()
+            body = result if isinstance(result, bytes) else json.dumps(result, separators=(",", ":")).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -79,6 +79,7 @@ def main():
     import numpy as np
     import onnxruntime as ort
     from tools.attribution.jetson.worker import providers
+    from tools.attribution.dgx import postprocess, preprocess
     from tools.onnx_export import common
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -86,6 +87,7 @@ def main():
     parser.add_argument("--ep", choices=("cuda", "tensorrt"), required=True)
     parser.add_argument("--n", required=True, type=int)
     parser.add_argument("--port", type=int, default=8888)
+    parser.add_argument("--optimized", action="store_true", help="改用最佳化的前後處理與遮罩編碼")
     args = parser.parse_args()
     selected = providers(args.ep, args.n)
     options = ort.SessionOptions()
@@ -97,6 +99,9 @@ def main():
     trim = ctypes.CDLL(None).malloc_trim
     trim.argtypes = (ctypes.c_size_t,)
     trim(0)
+    prepare, finish = common.inputs, common.postprocess
+    if args.optimized:
+        prepare, finish = preprocess.optimized(common, "preallocated"), postprocess.optimized(common)
 
     def decode(payload, mode):
         image = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), mode)
@@ -109,10 +114,13 @@ def main():
         refs = [decode(value, cv2.IMREAD_COLOR) for value in refs]
         masks = [decode(value, cv2.IMREAD_GRAYSCALE) for value in masks]
         start = perf_counter()
-        prediction, = session.run(["pred"], common.inputs(target, refs, masks))
-        mask = common.postprocess(prediction, target.shape)
-        return {"mask": mask.ravel().tolist(), "shape": [1, *mask.shape], "class_id": [0],
-                "inference_latency_ms": (perf_counter() - start) * 1000, "gpu_mem_mb": 0}
+        prediction, = session.run(["pred"], prepare(target, refs, masks))
+        mask = finish(prediction, target.shape)
+        details = {"shape": [1, *mask.shape], "class_id": [0],
+                   "inference_latency_ms": (perf_counter() - start) * 1000, "gpu_mem_mb": 0}
+        if args.optimized:
+            return b'{"mask":' + postprocess.encode(mask) + b"," + json.dumps(details, separators=(",", ":"))[1:].encode()
+        return {"mask": mask.ravel().tolist(), **details}
 
     server(args.port, args.n, infer).serve_forever()
 

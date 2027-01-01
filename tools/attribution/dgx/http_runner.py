@@ -11,6 +11,7 @@ from time import sleep, time
 from urllib.request import urlopen
 
 from tools.attribution.dgx import http_load, telemetry
+from tools.attribution.dgx.protocol import RETAIN, rotated
 from tools.attribution.dgx.runner import pending, wait_quiet
 
 
@@ -26,6 +27,11 @@ def plan():
                 languages = ("python", "rust") if pair % 2 else ("rust", "python")
                 services += [(pair, ep, n, language) for language in languages]
     return services
+
+
+def worker_plan():
+    return [(pair, ep, workers, variant) for pair in (1, 2, 3) for ep in ("cuda", "tensorrt") for workers in (2, 4)
+            for variant in rotated(("baseline", "optimized", "rust"), pair)]
 
 
 def shared_rate(completed):
@@ -46,6 +52,19 @@ def service(ep, n, language, models, binaries):
             "--model", str(model), "--ep", ep, "--n", str(n), "--port", str(PORT)]
 
 
+def fleet(ep, n, variant, workers, models, binaries):
+    """每個 worker 都是獨立程序與 session，各自監聽一個埠。"""
+    rows = []
+    for index in range(workers):
+        command = service(ep, n, "rust" if variant == "rust" else "python", models, binaries)
+        if variant != "rust":
+            command[command.index("--port") + 1] = str(PORT + index)
+        if variant == "optimized":
+            command.append("--optimized")
+        rows.append((command, f"127.0.0.1:{PORT + index}"))
+    return rows
+
+
 def request(data, n):
     case = json.loads((data / "cases.json").read_text())[0]
     reference = case["refs"][0]
@@ -54,23 +73,23 @@ def request(data, n):
                                [(data / reference["mask"]).read_bytes()] * n)
 
 
-def wait_ready(child):
+def wait_ready(child, address):
     for _ in range(600):
         if child.poll() is not None:
             raise RuntimeError("HTTP 服務提前結束")
         try:
-            with urlopen(f"http://127.0.0.1:{PORT}/healthz", timeout=1):
+            with urlopen(f"http://{address}/healthz", timeout=1):
                 return
         except OSError:
             sleep(0.1)
     raise RuntimeError("HTTP 服務未就緒")
 
 
-def drive(body, client_cpus, rate, parallel, duration):
+def drive(body, client_cpus, rate, parallel, duration, addresses):
     flags = ["--rate", str(rate)] if rate else []
     output = subprocess.check_output(
         ["taskset", "-c", client_cpus, sys.executable, "-m", "tools.attribution.dgx.http_load",
-         "--url", f"http://127.0.0.1:{PORT}/infer", "--body", str(body), *flags,
+         "--url", *(f"http://{address}/infer" for address in addresses), "--body", str(body), *flags,
          "--duration", str(duration), "--parallel", str(parallel)], text=True)
     return json.loads(output)
 
@@ -80,6 +99,7 @@ def main():
     for name in ("output", "models", "binaries", "data"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--duration", type=int, default=60)
+    parser.add_argument("--workers", action="store_true", help="改跑 2／4 個 worker 程序的三版本對照")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     cores = telemetry.big_cores()
@@ -94,54 +114,76 @@ def main():
             return (sampler.latest.get("system", {}).get("cpu_busy", 1),
                     sampler.latest.get("gpu", {}).get("utilization_percent", 100))
 
-        def serve(ep, n, language, work):
+        def serve(n, services, work):
             body = args.output / f"request-n{n}.bin"
             body.write_bytes(request(args.data, n))
             gate = wait_quiet(read, sleep, 900)
-            command = ["taskset", "-c", service_cpus, *service(ep, n, language, args.models, args.binaries)]
-            with (args.output / "http-service.log").open("a") as log, subprocess.Popen(
-                command, stdout=log, stderr=log, env={**os.environ, "SEGGPT_HTTP_BIND": f"127.0.0.1:{PORT}"}
-            ) as child:
+            addresses = [address for _, address in services]
+            children = []
+            with (args.output / "http-service.log").open("a") as log:
                 try:
-                    wait_ready(child)
-                    drive(body, client_cpus, None, 1, 5)
-                    work(body, child.pid, gate)
-                finally:
-                    child.send_signal(signal.SIGTERM if language == "rust" else signal.SIGKILL)
+                    for command, address in services:
+                        children.append(subprocess.Popen(
+                            ["taskset", "-c", service_cpus, *command], stdout=log, stderr=log,
+                            env={**os.environ, **(RETAIN if args.workers else {}), "SEGGPT_HTTP_BIND": address}))
+                    for child, address in zip(children, addresses):
+                        wait_ready(child, address)
 
-        for pair, ep, n, language in plan():
-            key = f"{ep}-n{n}"
+                    def load(rate, parallel, duration):
+                        return drive(body, client_cpus, rate, parallel, duration, addresses)
+
+                    load(None, len(services), 5)
+                    return work(load, children[0].pid, gate)
+                finally:
+                    for child in children:
+                        child.send_signal(signal.SIGTERM if "seggpt-http" in child.args[3] else signal.SIGKILL)
+                    for child in children:
+                        child.wait()
+
+        if args.workers:
+            groups = [(pair, ep, 1, variant, workers, f"{ep}-n1-w{workers}", fleet(
+                ep, 1, variant, workers, args.models, args.binaries), ("baseline", "optimized", "rust"))
+                for pair, ep, workers, variant in worker_plan()]
+        else:
+            groups = [(pair, ep, n, language, 1, f"{ep}-n{n}", fleet(
+                ep, n, language, 1, args.models, args.binaries), ("python", "rust"))
+                for pair, ep, n, language in plan()]
+
+        for pair, ep, n, side, workers, key, services, sides in groups:
             if key not in rates:
-                completed = {}
-                for side in ("python", "rust"):
-                    def pilot(body, _pid, _gate):
-                        result = drive(body, client_cpus, None, 1, 15)
-                        completed[side] = result["minutes"][0]["completed_per_second"]
-                    serve(ep, n, side, pilot)
+                def pilot(load, _pid, _gate):
+                    return load(None, workers, 15)["minutes"][0]["completed_per_second"]
+
+                completed = {name: serve(n, fleet(ep, n, name, workers, args.models, args.binaries), pilot)
+                             for name in sides}
                 rates[key] = {"pilot_per_second": completed, "offered_per_second": shared_rate(completed)}
                 rates_path.write_text(json.dumps(rates, indent=2) + "\n")
-            cells = {load: args.output / f"http-{key}-{load}-p{pair}-{language}" for load in LOADS}
-            waiting = {load: path for load, path in cells.items() if pending(path)}
+            loads = {f"w{workers}-closed": workers, f"w{workers}-open": 4 * workers} if args.workers else LOADS
+            prefix = f"http-workers-{ep}-n{n}" if args.workers else f"http-{key}"
+            waiting = {load: path for load in loads
+                       if pending(path := args.output / f"{prefix}-{load}-p{pair}-{side}")}
             if not waiting:
                 continue
 
-            def measure(body, pid, gate):
-                for load, path in waiting.items():
+            def measure(load, pid, gate):
+                for name, path in waiting.items():
                     path.mkdir()
                     sampler.record(path)
                     sampler.worker = pid
-                    rate = rates[key]["offered_per_second"] if load == "open4" else None
+                    rate = rates[key]["offered_per_second"] if "open" in name else None
                     try:
-                        result = drive(body, client_cpus, rate, LOADS[load], args.duration)
+                        result = load(rate, loads[name], args.duration)
                     finally:
                         sampler.finish()
-                    result.update(status="complete", gate=gate, rate=rate, parallel=LOADS[load],
-                                  cell={"suite": "http", "ep": ep, "n": n, "load": load,
-                                        "pair": pair, "language": language})
+                    cell = {"suite": "http-workers" if args.workers else "http", "ep": ep, "n": n, "load": name,
+                            "pair": pair, "language": "rust" if side == "rust" else "python"}
+                    if args.workers:
+                        cell["variant"] = side
+                    result.update(status="complete", gate=gate, rate=rate, parallel=loads[name], cell=cell)
                     (path / "result.json").write_text(json.dumps(result) + "\n")
                     print(f"{time():.0f} {path.name} complete", flush=True)
 
-            serve(ep, n, language, measure)
+            serve(n, services, measure)
 
 
 if __name__ == "__main__":

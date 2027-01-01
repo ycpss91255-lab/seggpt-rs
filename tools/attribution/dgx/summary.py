@@ -18,7 +18,7 @@ T95 = (12.706205, 4.302653, 3.182446, 2.776445, 2.570582, 2.446912, 2.364624, 2.
 
 VERSIONS = (("rust", "baseline"), ("rust", "optimized"), ("optimized", "baseline"))
 COMPARISONS = {
-    "matrix": (*VERSIONS, ("pre", "baseline"), ("post", "baseline")), "tail": VERSIONS,
+    "matrix": (*VERSIONS, ("pre", "baseline"), ("post", "baseline")), "tail": VERSIONS, "http-workers": VERSIONS,
     "core": (("shared", "optimized"), ("rust", "shared"), ("rust", "optimized")),
     "startup": (("rust", "baseline"), ("pyc", "baseline"), ("tensors-nocv2", "tensors")),
     "cores": (("python-t10-big", "python-t10-any"), ("rust-t10-big", "rust-t10-any"),
@@ -119,8 +119,11 @@ def compare(runs):
     """同一輪內兩個變體相減。核心配置對照另以語言區分。"""
     groups = defaultdict(lambda: defaultdict(dict))
     for cell, row in runs:
-        role = f"{cell['language']}-{cell['variant']}" if cell["suite"] == "cores" else cell["variant"]
-        groups[f"{cell['suite']}/{cell['ep']}/n{cell['n']}", cell["suite"]][cell["pair"]][role] = row
+        role = cell.get("variant")
+        if cell["suite"] == "cores":
+            role = f"{cell['language']}-{role}"
+        name = "/".join(filter(None, (cell["suite"], cell["ep"], f"n{cell['n']}", cell.get("load"))))
+        groups[name, cell["suite"]][cell["pair"]][role] = row
     report = defaultdict(dict)
     for (name, suite), rounds in groups.items():
         for candidate, reference in COMPARISONS.get(suite, ()):
@@ -203,7 +206,7 @@ def main():
             continue
         cell = result["cell"]
         gpu, system = (read_lines(path.with_name(f"{name}.jsonl")) for name in ("gpu", "system"))
-        runs.append((cell, http(result, gpu, system) if cell["suite"] == "http"
+        runs.append((cell, http(result, gpu, system) if cell["suite"].startswith("http")
                      else metrics(result, gpu, system, big_cores)))
         if cell["suite"] == "sustain":
             sustained[f"{cell['ep']}/{cell['language']}"] = drift(result, gpu)

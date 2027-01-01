@@ -73,6 +73,14 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(report["optimized-baseline"]["x"]["candidate"], [6, 9])
         self.assertNotIn("pre-baseline", report)
 
+    def test_http_comparisons_keep_loads_apart(self):
+        runs = [({"suite": "http-workers", "ep": "cuda", "n": 1, "load": load, "pair": 1, "language": "python",
+                  "variant": variant}, {"x": value})
+                for load, variant, value in (("w2-closed", "baseline", 4), ("w2-closed", "optimized", 3),
+                                             ("w4-closed", "baseline", 9), ("w4-closed", "optimized", 5))]
+        report = summary.compare(runs)
+        self.assertEqual(report["http-workers/cuda/n1/w4-closed"]["optimized-baseline"]["x"]["difference"]["mean"], -4)
+
     def test_ablation_splits_allocator_implementation_and_remaining_difference(self):
         values = {"baseline": 10, "allocator": 8, "preallocated": 7, "blob": 6,
                   "allocator-preallocated": 5, "allocator-blob": 4, "rust": 3}
