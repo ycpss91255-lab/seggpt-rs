@@ -17,10 +17,15 @@ T95 = (12.706205, 4.302653, 3.182446, 2.776445, 2.570582, 2.446912, 2.364624, 2.
 
 
 VERSIONS = (("rust", "baseline"), ("rust", "optimized"), ("optimized", "baseline"))
+OPTIMIZED = (("rust-optimized", "optimized"), ("rust-optimized", "rust"))
 COMPARISONS = {
-    "matrix": (*VERSIONS, ("pre", "baseline"), ("post", "baseline")), "tail": VERSIONS, "http-workers": VERSIONS,
+    "matrix": (*VERSIONS, ("pre", "baseline"), ("post", "baseline"), *OPTIMIZED,
+               ("rust-pre", "rust"), ("rust-post", "rust")),
+    "tail": (*VERSIONS, *OPTIMIZED),
+    "http-workers": VERSIONS,
     "http-parser": (("split", "optimized"), ("rust", "split"), ("rust", "optimized")),
-    "core": (("shared", "optimized"), ("rust", "shared"), ("rust", "optimized")),
+    "core": (("shared", "optimized"), ("rust-optimized", "shared"), ("rust-optimized", "optimized"),
+             ("rust", "shared"), ("rust", "optimized")),
     "startup": (("rust", "baseline"), ("pyc", "baseline"), ("tensors-nocv2", "tensors")),
     "cores": (("python-t10-big", "python-t10-any"), ("rust-t10-big", "rust-t10-any"),
               ("rust-t10-big", "python-t10-big")),

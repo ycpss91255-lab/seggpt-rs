@@ -130,3 +130,19 @@ class SummaryTest(unittest.TestCase):
         report = summary.compare(runs).get("http-parser/cuda/n1/w1-open", {})
         self.assertEqual({name: row["x"]["difference"]["mean"] for name, row in report.items()},
                          {"split-optimized": -4, "rust-split": -1, "rust-optimized": -5})
+
+    def test_optimized_comparisons_also_keep_legacy_core_results(self):
+        def comparisons(suite, variants):
+            runs = [(process(0, variant=name, suite=suite)["cell"], {"x": i}) for i, name in enumerate(variants)]
+            return summary.compare(runs)[f"{suite}/cuda/n1"]
+
+        versions = ["baseline", "optimized", "rust", "rust-optimized"]
+        for suite in ("matrix", "tail"):
+            rows = comparisons(suite, versions + ["rust-pre", "rust-post"])
+            self.assertIn("rust-optimized-optimized", rows)
+            self.assertEqual(rows["rust-optimized-rust"]["x"]["difference"]["mean"], 1)
+            if suite == "matrix":
+                self.assertTrue({"rust-pre-rust", "rust-post-rust"} <= rows.keys())
+        for rust in ("rust", "rust-optimized"):
+            self.assertEqual(set(comparisons("core", ["optimized", "shared", rust])),
+                             {"shared-optimized", f"{rust}-shared", f"{rust}-optimized"})

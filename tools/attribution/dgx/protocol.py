@@ -50,9 +50,9 @@ def rotated(variants, pair):
 
 
 def controlled(suite, mode, providers, counts, rounds, variants):
-    return [Cell(suite, ep, n, mode, pair, "rust" if variant == "rust" else "python", variant)
+    return [Cell(suite, ep, n, mode, pair, "rust" if variant.startswith("rust") else "python", variant)
             for pair in range(1, rounds + 1) for ep in providers for n in counts
-            for variant in rotated(variants(pair), pair)]
+            for variant in rotated(variants(pair, n), pair)]
 
 
 def timing():
@@ -100,17 +100,26 @@ def plan(suite):
                  for cell in alternating(index, suite=suite, ep=ep, n=n, mode="cold", variant="")]
         return cells + [c._replace(variant="shared") for c in cells if c.language == "python" and c.n in (1, 8)]
     if suite == "matrix":
-        return controlled(suite, "warm", PROVIDERS, COUNTS, 5, lambda pair: (
-            "baseline", "optimized", "rust", *(("pre", "post") if pair <= 3 else ())))
+        def versions(pair, n):
+            names = ("baseline", "optimized", "rust", "rust-optimized")
+            if pair <= 3:
+                names += ("pre", "post")
+                if n in (1, 8):
+                    names += ("rust-pre", "rust-post")
+            return names
+
+        return controlled(suite, "warm", PROVIDERS, COUNTS, 5, versions)
     if suite == "core":
-        return controlled(suite, "warm", PROVIDERS, (1,), 5, lambda _: ("optimized", "shared", "rust"))
+        cells = controlled(suite, "warm", PROVIDERS, (1, 8), 10, lambda *_: ("optimized", "shared", "rust-optimized"))
+        return [cell for cell in cells if cell.ep != "tensorrt" or cell.pair <= 5]
     if suite == "tail":
-        return controlled(suite, "long", PROVIDERS, (1,), 3, lambda _: ("baseline", "optimized", "rust"))
+        return controlled(suite, "long", PROVIDERS, (1,), 3, lambda *_: (
+            "baseline", "optimized", "rust", "rust-optimized"))
     if suite == "startup":
-        return controlled(suite, "cold", ("cuda", "tensorrt"), (1,), 10, lambda _: (
+        return controlled(suite, "cold", ("cuda", "tensorrt"), (1,), 10, lambda *_: (
             "baseline", "rust", "pyc", "tensors", "tensors-nocv2"))
     if suite == "boundary":
-        return controlled(suite, "diagnostic", PROVIDERS, (1,), 3, lambda _: ("ortvalue",))
+        return controlled(suite, "diagnostic", PROVIDERS, (1,), 3, lambda *_: ("ortvalue",))
     if suite == "cores":
         return [cell for pair in (1, 2, 3) for variant in rotated(("t10-any", "t10-big"), pair)
                 for cell in alternating(pair, suite=suite, ep="cpu", n=1, mode="warm", variant=variant)]
@@ -135,7 +144,7 @@ def environment(cell):
         result["I48_THREADS"] = "10"
     if cell.suite in ("matrix", "core", "tail", "boundary"):
         result.update(RETAIN)
-    return {**result, **CONTROLS.get(cell.variant, {})}
+    return {**result, **CONTROLS.get(cell.variant.removeprefix("rust-"), {})}
 
 
 def pinned(cell):

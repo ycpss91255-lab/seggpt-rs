@@ -68,7 +68,11 @@ class ProtocolTest(unittest.TestCase):
             for n in protocol.COUNTS:
                 for pair in range(1, 6):
                     names = [c.variant for c in cells if (c.ep, c.n, c.pair) == (ep, n, pair)]
-                    expected = {"baseline", "optimized", "rust"} | ({"pre", "post"} if pair <= 3 else set())
+                    expected = {"baseline", "optimized", "rust", "rust-optimized"}
+                    if pair <= 3:
+                        expected.update(("pre", "post"))
+                        if n in (1, 8):
+                            expected.update(("rust-pre", "rust-post"))
                     self.assertEqual((set(names), len(names)), (expected, len(expected)))
         first = [next(c.variant for c in cells if (c.ep, c.n, c.pair) == ("cuda", 1, pair)) for pair in (1, 2, 3)]
         self.assertEqual(len(set(first)), 3)
@@ -111,3 +115,24 @@ class ProtocolTest(unittest.TestCase):
             self.assertIn(original, cells)
             self.assertEqual(cell.language, "python")
             self.assertEqual(protocol.environment(cell), {**protocol.environment(original), "I48_CORE": "shared"})
+
+    def test_rust_variants_use_the_same_switches_as_python(self):
+        for suite in ("matrix", "core", "tail"):
+            cells = protocol.plan(suite)
+            self.assertIn("rust-optimized", {c.variant for c in cells})
+            for cell in cells:
+                if cell.variant.startswith("rust-"):
+                    self.assertEqual(cell.language, "rust")
+                    python = cell._replace(language="python", variant=cell.variant.removeprefix("rust-"))
+                    self.assertEqual(protocol.environment(cell), protocol.environment(python))
+
+    def test_core_and_tail_cover_every_version_and_round(self):
+        for suite, variants in (("core", ("optimized", "shared", "rust-optimized")),
+                                ("tail", ("baseline", "optimized", "rust", "rust-optimized"))):
+            cells = protocol.plan(suite)
+            expected = {(ep, n, pair, variant) for ep in protocol.PROVIDERS
+                        for n in ((1, 8) if suite == "core" else (1,))
+                        for pair in range(1, 1 + (3 if suite == "tail" else 5 if ep == "tensorrt" else 10))
+                        for variant in variants}
+            self.assertEqual(len(cells), len(expected))
+            self.assertEqual({(c.ep, c.n, c.pair, c.variant) for c in cells}, expected)
