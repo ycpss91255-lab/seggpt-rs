@@ -21,7 +21,7 @@ ends="cuda:1 cuda:8 tensorrt:1 tensorrt:8"
 [ -f "$v2/build.done" ] || { "$repo/tools/attribution/stages/jetson/build.sh" > "$v2/build.log" 2>&1 && touch "$v2/build.done"; }
 log "build exit=$([ -f "$v2/build.done" ] && echo 0 || echo 1)"
 [ -f "$v2/build.done" ] || exit 1
-if ! grep -q SMOKE_DONE "$v2/smoke/runner.log" 2>/dev/null; then
+if ! python3 "$here/smoke_status.py" "$v2/smoke/runner.log"; then
   rm -rf "$v2/smoke"
   "$here/smoke.sh" "$v2/smoke" || { log "smoke failed"; exit 1; }
 fi

@@ -20,3 +20,22 @@ class Jp7Test(unittest.TestCase):
         matrix = (JP7 / "matrix.sh").read_text()
         self.assertIn('log "MATRIX_DONE $*"', matrix)
         self.assertIn('[[ $last == *" MATRIX_DONE ${args[*]}" ]]', queue)
+
+    def test_smoke_requires_done_without_failures(self):
+        from tempfile import TemporaryDirectory
+
+        self.assertIn('if ! python3 "$here/smoke_status.py" "$v2/smoke/runner.log"; then',
+                      (JP7 / "queue.sh").read_text())
+        from tools.attribution.jetson.jp7.smoke_status import complete
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "runner.log"
+            self.assertFalse(complete(path))
+            for content, expected in (
+                ("runner exit=0\n", False),
+                ("cuda-n1-smoke-1-python failed\nSMOKE_DONE\n", False),
+                ("SMOKE_DONE\ntensorrt-n8-smoke-1-rust failed\n", False),
+                ("runner exit=0\nSMOKE_DONE\n", True),
+            ):
+                path.write_text(content)
+                self.assertEqual(complete(path), expected, content)
