@@ -72,7 +72,7 @@ class ProtocolTest(unittest.TestCase):
                     if pair <= 3:
                         expected.update(("pre", "post"))
                         if n in (1, 8):
-                            expected.update(("rust-pre", "rust-post"))
+                            expected.update(("rust-pre", "rust-post", "optimized-cv1"))
                     self.assertEqual((set(names), len(names)), (expected, len(expected)))
         first = [next(c.variant for c in cells if (c.ep, c.n, c.pair) == ("cuda", 1, pair)) for pair in (1, 2, 3)]
         self.assertEqual(len(set(first)), 3)
@@ -133,6 +133,11 @@ class ProtocolTest(unittest.TestCase):
             expected = {(ep, n, pair, variant) for ep in protocol.PROVIDERS
                         for n in ((1, 8) if suite == "core" else (1,))
                         for pair in range(1, 1 + (3 if suite == "tail" else 5 if ep == "tensorrt" else 10))
-                        for variant in variants}
+                        for variant in variants if n == 1 or (pair <= 5 and variant != "rust-optimized")}
             self.assertEqual(len(cells), len(expected))
             self.assertEqual({(c.ep, c.n, c.pair, c.variant) for c in cells}, expected)
+
+    def test_single_thread_adds_only_the_cv_setting(self):
+        cell = protocol.plan("matrix")[0]._replace(variant="optimized")
+        self.assertEqual(protocol.environment(cell._replace(variant="optimized-cv1")),
+                         {**protocol.environment(cell), "I48_CV_THREADS": "1"})

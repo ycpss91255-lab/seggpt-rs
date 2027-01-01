@@ -58,14 +58,14 @@ run python3 -m tools.attribution.dgx.public_data /ws/output/raw /ws/output/publi
 
 | 套件 | 固定條件與用途 |
 | --- | --- |
-| `matrix` | 三種後端、N=1／2／4／8，暖機後比較四版本 5 輪，以兩端最佳化版為主對照。前 3 輪另測只改前處理或後處理的效果，Python 涵蓋全部 N，Rust 限 N=1／8。 |
-| `core` | N=1／8，暖機後 CUDA 與 CUDA TF32 各跑 10 輪，TensorRT 跑 5 輪。比較 `optimized`、`shared` 與 `rust-optimized`。舊資料仍以 `rust` 彙整。 |
+| `matrix` | 三種後端、N=1／2／4／8，暖機後比較四版本 5 輪，以兩端最佳化版為主對照。前 3 輪另測只改前處理或後處理的效果，Python 涵蓋全部 N，Rust 限 N=1／8。這兩個 N 的前 3 輪另以 `optimized-cv1` 將 OpenCV 限為單執行緒，分別與兩端最佳化版比較。 |
+| `core` | N=1，暖機後 CUDA 與 CUDA TF32 各跑 10 輪，TensorRT 跑 5 輪。比較 `optimized`、`shared` 與 `rust-optimized`。N=8 各後端只比較 `optimized` 與 `shared`，各跑 5 輪。舊資料仍以 `rust` 彙整。 |
 | `tail` | 三種後端、N=1，四版本各跑 3 輪，每輪暖機後記錄 1,000 筆，檢查長尾延遲與 Python 垃圾回收。 |
 | `startup` | CUDA、TensorRT，N=1，冷啟動 10 輪。比較原版 Python 與 Rust，另測 Python 位元組碼快取、重播張量及重播時省略 OpenCV 匯入的影響。 |
 | `boundary` | 三種後端、N=1，Python 各跑 3 輪，每輪暖機後測 30 筆，單獨計時 OrtValue 輸出轉 NumPy。 |
 | `cores` | CPU、N=1、10 個 intra-op 執行緒，兩種語言各跑 3 輪，比較暖機後自由排程與綁定大核的差異。 |
 
-兩端最佳化版都開啟 `I48_PREPROCESS=preallocated` 與 `I48_POSTPROCESS=fast`，先在模型解析度套用門檻，再以最近鄰縮放遮罩。Rust 前後處理用單執行緒，Python 沿用 OpenCV 的預設執行緒設定。啟用最佳化時會在 `ready` 前驗證結果，請用 `startup` 比較啟動時間。
+兩端最佳化版都開啟 `I48_PREPROCESS=preallocated` 與 `I48_POSTPROCESS=fast`，先在模型解析度套用門檻，再以最近鄰縮放遮罩。Rust 前後處理用單執行緒，Python 除 `optimized-cv1` 外沿用 OpenCV 的預設執行緒設定。載入 OpenCV 時，`ready.cv_threads` 記錄實際設定。啟用最佳化時會在 `ready` 前驗證結果，請用 `startup` 比較啟動時間。
 
 `core` 的 `shared` 同時更換 ORT 核心並改走 C API。NumPy 直接檢視 OrtValue 的輸出，最後一個檢視釋放後才回收。`audit` 在三種後端的 N=1／8 另跑 `shared`，沿用原版前後處理，供比對函式庫、建置資訊、生效選項、預測張量與遮罩。
 

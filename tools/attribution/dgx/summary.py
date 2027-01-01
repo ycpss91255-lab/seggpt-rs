@@ -20,7 +20,8 @@ VERSIONS = (("rust", "baseline"), ("rust", "optimized"), ("optimized", "baseline
 OPTIMIZED = (("rust-optimized", "optimized"), ("rust-optimized", "rust"))
 COMPARISONS = {
     "matrix": (*VERSIONS, ("pre", "baseline"), ("post", "baseline"), *OPTIMIZED,
-               ("rust-pre", "rust"), ("rust-post", "rust")),
+               ("rust-pre", "rust"), ("rust-post", "rust"),
+               ("optimized-cv1", "optimized"), ("rust-optimized", "optimized-cv1")),
     "tail": (*VERSIONS, *OPTIMIZED),
     "http-workers": VERSIONS,
     "http-parser": (("split", "optimized"), ("rust", "split"), ("rust", "optimized")),

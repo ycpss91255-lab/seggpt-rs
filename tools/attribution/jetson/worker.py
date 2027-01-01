@@ -149,6 +149,18 @@ def open_shared_core(ep, n, model):
     return session, session.run, session.audit, session.finish
 
 
+def cv_settings(cv, environ):
+    if not hasattr(cv, "getNumThreads"):
+        return {}
+    requested = environ.get("I48_CV_THREADS")
+    if requested is not None:
+        cv.setNumThreads(int(requested))
+    actual = cv.getNumThreads()
+    if requested is not None and actual != int(requested):
+        raise RuntimeError(f"OpenCV 執行緒數預期為 {requested}，實際為 {actual}")
+    return {"cv_threads": actual}
+
+
 def main(prepare=lambda common: None):
     ep, n, mode, model = sys.argv[1:]
     n = int(n)
@@ -164,7 +176,8 @@ def main(prepare=lambda common: None):
     if not os.getenv("I48_CORE"):
         import onnxruntime as ort
     stage("onnxruntime")
-    import cv2  # noqa: F401
+    import cv2
+    cv_info = cv_settings(cv2, os.environ)
     stage("cv2")
     from tools.onnx_export import common
 
@@ -180,7 +193,7 @@ def main(prepare=lambda common: None):
     trim = ctypes.CDLL(None).malloc_trim
     trim.argtypes = (ctypes.c_size_t,)
     trim(0)
-    event("ready", pid=os.getpid(), **audit)
+    event("ready", pid=os.getpid(), **cv_info, **audit)
     state = {}
     collections = Collections()
     if mode == "long":

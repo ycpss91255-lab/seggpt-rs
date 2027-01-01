@@ -22,6 +22,7 @@ TENSORS = {"I48_TENSORS": "/ws/cache/tensors"}
 # 每個對照相對於所屬基準只改一項設定。
 CONTROLS = {
     "pre": PRE, "post": POST, "optimized": {**PRE, **POST}, "shared": {**PRE, **POST, "I48_CORE": "shared"},
+    "optimized-cv1": {**PRE, **POST, "I48_CV_THREADS": "1"},
     "pyc": {"PYTHONDONTWRITEBYTECODE": "", "PYTHONPYCACHEPREFIX": "/ws/cache/pyc"},
     "tensors": TENSORS, "tensors-nocv2": {**TENSORS, "I48_STUB_CV2": "1"},
     "ortvalue": {"I48_ORTVALUE": "1"},
@@ -105,13 +106,14 @@ def plan(suite):
             if pair <= 3:
                 names += ("pre", "post")
                 if n in (1, 8):
-                    names += ("rust-pre", "rust-post")
+                    names += ("rust-pre", "rust-post", "optimized-cv1")
             return names
 
         return controlled(suite, "warm", PROVIDERS, COUNTS, 5, versions)
     if suite == "core":
-        cells = controlled(suite, "warm", PROVIDERS, (1, 8), 10, lambda *_: ("optimized", "shared", "rust-optimized"))
-        return [cell for cell in cells if cell.ep != "tensorrt" or cell.pair <= 5]
+        cells = controlled(suite, "warm", PROVIDERS, (1, 8), 10, lambda _, n: (
+            ("optimized", "shared", "rust-optimized") if n == 1 else ("optimized", "shared")))
+        return [cell for cell in cells if cell.pair <= 5 or (cell.n == 1 and cell.ep != "tensorrt")]
     if suite == "tail":
         return controlled(suite, "long", PROVIDERS, (1,), 3, lambda *_: (
             "baseline", "optimized", "rust", "rust-optimized"))

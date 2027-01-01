@@ -42,3 +42,19 @@ class WorkerVariantTest(unittest.TestCase):
         self.assertEqual(target.shape, (2, 3, 3))
         self.assertEqual({key: value.tobytes() for key, value in actual.items()},
                          {key: value.tobytes() for key, value in made.items()})
+
+    def test_cv_threads_are_checked_and_omitted_for_stub(self):
+        from unittest.mock import Mock
+        from tools.attribution.jetson import worker as base
+
+        self.assertTrue(hasattr(base, "cv_settings"))
+        cv = Mock()
+        cv.getNumThreads.return_value = 10
+        self.assertEqual(base.cv_settings(cv, {}), {"cv_threads": 10})
+        cv.setNumThreads.assert_not_called()
+        self.assertEqual(base.cv_settings(SimpleNamespace(), {}), {})
+        with self.assertRaises(RuntimeError):
+            base.cv_settings(cv, {"I48_CV_THREADS": "1"})
+        cv.setNumThreads.assert_called_once_with(1)
+        cv.getNumThreads.return_value = 1
+        self.assertEqual(base.cv_settings(cv, {"I48_CV_THREADS": "1"}), {"cv_threads": 1})

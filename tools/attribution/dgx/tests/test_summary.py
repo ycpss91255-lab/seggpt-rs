@@ -146,3 +146,9 @@ class SummaryTest(unittest.TestCase):
         for rust in ("rust", "rust-optimized"):
             self.assertEqual(set(comparisons("core", ["optimized", "shared", rust])),
                              {"shared-optimized", f"{rust}-shared", f"{rust}-optimized"})
+
+    def test_matrix_compares_single_thread_opencv(self):
+        runs = [(process(0, suite="matrix", variant=v)["cell"], {"x": 1})
+                for v in ("optimized", "optimized-cv1", "rust-optimized")]
+        self.assertTrue({"optimized-cv1-optimized", "rust-optimized-optimized-cv1"}
+                        <= summary.compare(runs)["matrix/cuda/n1"].keys())
