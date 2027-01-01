@@ -152,6 +152,11 @@ def run_one(step, model, body, target, *, rate, duration):
     desktop.run_cell(duration + 360, work, retry=lambda: desktop.archive_cell([target], "window"))
 
 
+def load_flags(rate, duration, parallel):
+    mode = ["--fixed-concurrency"] if rate is None else ["--rate", str(rate)]
+    return [*mode, "--duration", str(duration), "--parallel", str(parallel)]
+
+
 def load_service(step, model, body, target, rate, duration):
     result_path = target / "result.json"
     target.mkdir(parents=True, exist_ok=True)
@@ -179,7 +184,7 @@ def load_service(step, model, body, target, rate, duration):
             readiness_args[readiness_args.index("-m"):] = ["-c", readiness]
             with desktop.watched(readiness_args, seconds=duration + 270) as (ready, _):
                 subprocess.run(ready, check=True, timeout=180)
-            flags = ["--rate", str(rate), "--duration", str(duration), "--parallel", str(step.parallel)]
+            flags = load_flags(rate, duration, step.parallel)
 
             def sample():
                 while not stop.is_set():

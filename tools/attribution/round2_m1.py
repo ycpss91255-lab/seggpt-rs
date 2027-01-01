@@ -1,4 +1,4 @@
-"""Compare CUDA and TensorRT HTTP services at matched open-loop offered rates."""
+"""以固定到達率或固定併發比較兩端 HTTP 服務。"""
 import argparse
 from dataclasses import dataclass
 import json
@@ -15,11 +15,11 @@ class Run(round2_m6.Run):
         return self.ep, self.n, self.parallel
 
 
-def plan():
+def plan(parallels=(1, 2, 4, 8)):
     settings = [(ep, n, parallel)
                 for ep in ("cuda", "tensorrt-context")
                 for n in (1, 2)
-                for parallel in (1, 2, 4, 8)]
+                for parallel in parallels]
     result = []
     for repeat in (1, 2, 3):
         rotation = repeat - 1
@@ -67,20 +67,39 @@ def summarize(directory):
             "gpu": desktop_report.infer_gpu(directory)}
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "models", "contexts", "output"):
         parser.add_argument(f"--{name}", required=True, type=lambda path: Path(path).resolve())
-    args = parser.parse_args()
+    parser.add_argument("--mode", choices=("fixed-rate", "fixed-concurrency"), default="fixed-rate")
+    parser.add_argument("--parallel", type=int, nargs="+", default=[1, 2, 4, 8])
+    parser.add_argument("--rate", type=float, help="每秒到達數，省略時由兩端 pilot 決定共同速率")
+    args = parser.parse_args(argv)
+    if min(args.parallel) <= 0 or len(set(args.parallel)) != len(args.parallel):
+        parser.error("--parallel 需要不重複的正整數")
+    if args.rate is not None and (args.mode != "fixed-rate" or not math.isfinite(args.rate) or args.rate <= 0):
+        parser.error("--rate 僅限固定到達率模式，且須為有限正數")
+    return args
+
+
+def group_path(args, step):
+    setting = args.mode if args.rate is None else f"fixed-rate-{args.rate}"
+    return args.output / setting / f"{step.ep}-n{step.n}-p{step.parallel}"
+
+
+def main():
+    args = parse_args()
 
     def model(ep, n):
         return (args.contexts if ep == "tensorrt-context" else args.models) / f"seggpt_n{n}.onnx"
 
     rates = {}
-    for step in plan():
+    for step in plan(args.parallel):
         ep, n, parallel = step.setting
-        group = args.output / f"{ep}-n{n}-p{parallel}"
-        if step.setting not in rates:
+        group = group_path(args, step)
+        if args.mode == "fixed-concurrency" or args.rate is not None:
+            rates[step.setting] = args.rate
+        elif step.setting not in rates:
             completion = []
             for language in ("python", "rust"):
                 pilot = Run(language, ep, n, parallel, 0)
