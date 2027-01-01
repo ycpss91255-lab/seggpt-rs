@@ -296,6 +296,7 @@ def main():
         steps = [(ep, n, "smoke", 1, language) for ep in ("cuda", "tensorrt")
                  for n in (1, 2, 4, 8) for language in ("python", "rust")]
     args.output.mkdir(parents=True, exist_ok=True)
+    failed = False
     try:
         if args.clocks:
             clocks(args.clocks, "on", args.output / "ack-on.txt")
@@ -315,6 +316,10 @@ def main():
                     continue
             status = run_step((ep, n, mode, pair, language), destination, model, args.rust, args.cpuset, args.smaps)
             print(f"{name} {status}", flush=True)
+            if status not in ("complete", "flagged"):
+                failed = True
+        if failed:
+            raise SystemExit(1)
     finally:
         if args.clocks:
             clocks(args.clocks, "off", args.output / "ack-off.txt")

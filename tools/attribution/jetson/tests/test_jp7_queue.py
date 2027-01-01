@@ -136,3 +136,24 @@ class QueueTest(unittest.TestCase):
         self.assertLess(queue.index('run long "'), queue.index('queue_state round2'))
         self.assertLess(queue.index('queue_state round2'), queue.index('log QUEUE_DONE'))
         self.assertIn('exit 1', queue.split('queue_state round2')[1].split('log QUEUE_DONE')[0])
+
+    def test_incomplete_runner_stops_before_round2(self):
+        import io
+        from tools.attribution.jetson import runner
+        for status in ("failed", "missing_model"):
+            with patch("sys.argv", ["runner", str(self.v2), "models", "rust"]), \
+                    patch("sys.stdout", io.StringIO()), \
+                    patch.object(runner, "plan", return_value=[("cuda", 1, "warm", 1, "rust")]), \
+                    patch.object(runner, "run_step", return_value=status):
+                with self.assertRaises(SystemExit) as failure:
+                    runner.main()
+                self.assertNotEqual(failure.exception.code, 0)
+
+    def test_failed_matrix_releases_lock_and_never_marks_done(self):
+        matrix = (JP7 / "matrix.sh").read_text()
+        queue = (JP7 / "queue.sh").read_text()
+        self.assertIn('rc=$?', matrix)
+        self.assertLess(matrix.index('state "after'), matrix.index('exit "$rc"'))
+        self.assertLess(matrix.index('exit "$rc"'), matrix.index('log "MATRIX_DONE'))
+        self.assertIn('"${args[@]}" ||', queue)
+        self.assertIn("exit 1", queue.split('"${args[@]}" ||')[1].split('log "matrix $name done"')[0])

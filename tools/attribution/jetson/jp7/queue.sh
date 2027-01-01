@@ -58,7 +58,9 @@ run() {  # run NAME GROUPS CONTROL_ENV [runner 參數...]
   local last
   last=$(tail -n 1 "$v2/$name/matrix.log" 2>/dev/null)
   [[ $last == *" MATRIX_DONE ${args[*]}" ]] && return 0
-  SEGGPT_GROUPS=$groups SEGGPT_CONTROL_ENV=$control "$here/matrix.sh" "$v2/$name" "${args[@]}"
+  SEGGPT_GROUPS=$groups SEGGPT_CONTROL_ENV=$control "$here/matrix.sh" "$v2/$name" "${args[@]}" || {
+    log "matrix $name failed"; exit 1
+  }
   log "matrix $name done"
 }
 baseline=(--mode warm --mode cold --warm-pairs 6 --cold-pairs 6)

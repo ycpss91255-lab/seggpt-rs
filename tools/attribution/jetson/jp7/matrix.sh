@@ -68,9 +68,11 @@ for group in $groups; do
     -e SEGGPT_N8_ARENA_BYTES=$((28 * 1024**3)) "${control[@]}" "$img" \
     python3 -m tools.attribution.jetson.runner "/ws/${out#"$ws"/}/raw" /ws/cache/models \
     "/ws/${rust#"$ws"/}" --ep "$ep" --n "$n" "$@" >> "$out/runner.log" 2>&1
-  log "runner $ep n$n exit=$?"
+  rc=$?
+  log "runner $ep n$n exit=$rc"
   kill -TERM -- -"$tp" -"$fp" 2>/dev/null; wait "$tp" "$fp" 2>/dev/null
   state "after $ep n$n"; : > "$ws/cache/measure.owner"; flock -u 8; exec 8>&-
+  [ "$rc" -eq 0 ] || exit "$rc"
   sleep 10
 done
 log "MATRIX_DONE $*"
