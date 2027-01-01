@@ -69,6 +69,98 @@ class ColdStartTest(unittest.TestCase):
         self.assertEqual(events, ["create", "session_done", "trim", "decode_start", "load",
                                   "decode_done", "infer_start", (1, 2), "first_done"])
 
+    def test_import_variants_match_pairs_and_isolate_results(self):
+        self.assertTrue(hasattr(round2_m7, "runs"))
+        for cache in ("warm", "cold"):
+            rows = list(round2_m7.runs(cache))
+            self.assertEqual(len(rows), 40)
+            for variant in ("standard", "minimal"):
+                self.assertEqual([step for group, step in rows if group == variant],
+                                 round2_m7.plan(cache))
+            self.assertEqual(len({(group, step.name) for group, step in rows}), 40)
+            self.assertEqual([group for group, _ in rows[:8:2]],
+                             ["standard", "minimal", "minimal", "standard"])
+
+    def test_minimal_worker_has_no_project_imports(self):
+        import ast
+        from pathlib import Path
+
+        script = Path(round2_m7.worker_args("minimal")[0]).name
+        self.assertEqual(script, "round2_m7_minimal.py")
+        tree = ast.parse(Path(round2_m7.__file__).with_name(script).read_text())
+        modules = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+                   for alias in node.names}
+        modules.update(node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom))
+        self.assertEqual(modules - {"ctypes", "json", "sys", "time"}, {"cv2", "numpy", "onnxruntime"})
+
+    def test_minimal_session_matches_standard(self):
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        from tools.attribution import inference
+
+        self.assertEqual(round2_m7.worker_args("minimal")[0], "/round2_m7_minimal.py")
+        from tools.attribution import round2_m7_minimal as minimal
+        ort = MagicMock()
+        path, providers = inference.session_config(Path("/models"), 1, "cuda")
+        session = ort.InferenceSession.return_value
+        session.get_providers.return_value = [providers[0][0]]
+        self.assertIs(minimal.create_session(ort), session)
+        options = ort.SessionOptions.return_value
+        options.add_session_config_entry.assert_called_once_with("session.disable_cpu_ep_fallback", "1")
+        ort.InferenceSession.assert_called_once_with(str(path), sess_options=options, providers=providers)
+        session.disable_fallback.assert_called_once_with()
+
+    def test_minimal_mask_matches_standard(self):
+        import os
+        from unittest.mock import patch
+        self.assertEqual(round2_m7.worker_args("minimal")[0], "/round2_m7_minimal.py")
+        try:
+            import numpy as np
+            import cv2
+        except ImportError:
+            self.skipTest("需要 numpy 與 cv2")
+        from tools.attribution import inference, round2_m7_minimal as minimal
+        with patch.dict(os.environ, {"SEGGPT_WORKSPACE": os.getcwd()}):
+            from tools.onnx_export import common
+
+        class Session:
+            def run(self, outputs, feeds):
+                self.feeds = feeds
+                return [feeds["images"][:, :, 448:, :]]
+
+        rng = np.random.default_rng(31)
+        standard, lean = Session(), Session()
+        for height, width in ((47, 83), (480, 854)):
+            target = rng.integers(256, size=(height, width, 3), dtype=np.uint8)
+            ref = rng.integers(256, size=(63, 51, 3), dtype=np.uint8)
+            mask = rng.integers(2, size=(63, 51), dtype=np.uint8)
+            expected, _, _ = inference.predict(common, standard, (target, [ref], [mask]))
+            actual = minimal.predict(lean, target, ref, mask, np, cv2)
+            for key in ("images", "masks"):
+                np.testing.assert_array_equal(lean.feeds[key], standard.feeds[key])
+            np.testing.assert_array_equal(actual, expected)
+
+    def test_import_profile_is_separate_from_timed_command(self):
+        self.assertTrue(hasattr(round2_m7, "profile_command"))
+        for variant in ("standard", "minimal"):
+            cmd = ["docker", "run", "python3", *round2_m7.worker_args(variant)]
+            profile = round2_m7.profile_command(cmd)
+            self.assertEqual(profile, ["docker", "run", "python3", "-X", "importtime",
+                                       *round2_m7.worker_args(variant), "--imports-only"])
+            self.assertNotIn("-X", cmd)
+            self.assertNotIn("--imports-only", cmd)
+
+    def test_import_summary_ranks_top_ten_by_self_time(self):
+        self.assertTrue(hasattr(round2_m7, "top_imports"))
+        lines = ["import time: self [us] | cumulative | imported package", "other log"]
+        lines += [f"import time: {i} | {100-i} |   module{i}" for i in range(14)]
+        top = round2_m7.top_imports(lines)
+        self.assertEqual(len(top), 10)
+        self.assertEqual(top[0], {"module": "module13", "self_us": 13, "cumulative_us": 87})
+        self.assertEqual(top[-1]["module"], "module4")
+        with self.assertRaises(ValueError):
+            round2_m7.top_imports(["no evidence"])
+
     def test_rust_worker_marks_match_python_boundaries(self):
         from pathlib import Path
 
@@ -85,3 +177,43 @@ class ColdStartTest(unittest.TestCase):
             for marker in markers:
                 self.assertIn(marker, body, marker)
                 body = body.split(marker, 1)[1]
+
+    def test_mask_evidence_requires_equal_shape_and_pixels(self):
+        self.assertTrue(hasattr(round2_m7, "verify_masks"))
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            standard, minimal = root / "standard", root / "minimal"
+            standard.write_bytes(b"1 2\n\x00\x01")
+            for bad in (b"", b"2 1\n\x00\x01", b"1 2\n\x00\x00"):
+                minimal.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    round2_m7.verify_masks(standard, minimal)
+            minimal.write_bytes(standard.read_bytes())
+            round2_m7.verify_masks(standard, minimal)
+
+    def test_profiles_both_workers_and_writes_summary(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from tools.attribution import desktop
+        import json
+
+        def profile(cmd, **kwargs):
+            self.assertIn("--imports-only", cmd)
+            self.assertIn("importtime", cmd)
+            self.assertIn("python3", cmd)
+            kwargs["stderr"].write("import time: 8 | 9 | cv2\n")
+
+        with TemporaryDirectory() as tmp, patch.object(desktop, "HOST", "jetson"), \
+                patch.object(desktop, "run_container", side_effect=profile) as run:
+            root = Path(tmp)
+            args = SimpleNamespace(output=root, models=root, data=root, rust_binary=root / "rust")
+            round2_m7.profile_imports(args)
+            self.assertEqual(run.call_count, 2)
+            summary = json.loads((root / "summary.json").read_text())["top_imports_by_self_us"]
+            for variant in ("standard", "minimal"):
+                self.assertTrue((root / "importtime" / variant / "importtime.log").is_file())
+                self.assertEqual(summary[variant][0]["module"], "cv2")

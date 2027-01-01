@@ -23,11 +23,19 @@ def startup_marks(start, lines):
             if name in marks:
                 raise ValueError(f"M7 重複打點 {name}")
             marks[name] = float(stamp)
-    times = list(marks.values())
-    if (tuple(marks) != STAGES or not all(isfinite(t) and t > 0 for t in times)
+    if tuple(marks) != STAGES:
+        raise ValueError("M7 啟動打點缺漏或順序錯誤")
+    check_marks(marks)
+    return marks
+
+
+def check_marks(marks):
+    if not isinstance(marks, dict) or set(marks) != set(STAGES):
+        raise ValueError("M7 啟動打點缺漏")
+    times = [marks[key] for key in STAGES]
+    if (not all(isfinite(t) and t > 0 for t in times)
             or times != sorted(times)):
         raise ValueError("M7 啟動打點缺漏或順序錯誤")
-    return marks
 
 
 def mark(stage):
@@ -47,14 +55,25 @@ def prepare(session, trim, decode, record=lambda stage: None):
 def measure_python(session, decode, predict, record=mark):
     from tools.attribution import memory
 
+    mask = None
+
     def infer(loaded):
+        nonlocal mask
         record("infer_start")
-        result = predict(*loaded)
+        mask = predict(*loaded)
         record("first_done")
-        return result
 
     memory.first_inference(lambda: prepare(session, memory.trim_glibc, decode, record),
                            infer, trim=lambda: None)
+    return mask
+
+
+def verify_masks(standard, minimal):
+    data = standard.read_bytes()
+    header, _, pixels = data.partition(b"\n")
+    height, width = map(int, header.split())
+    if height <= 0 or width <= 0 or len(pixels) != height * width or data != minimal.read_bytes():
+        raise ValueError("M7 標準組與精簡組遮罩不完整或不一致")
 
 
 def plan(cache):
@@ -65,6 +84,72 @@ def plan(cache):
     return [desktop.Run(language, "cuda", 1, repeat)
             for repeat in range(1, 11)
             for language in (("python", "rust") if repeat % 2 else ("rust", "python"))]
+
+
+def runs(cache):
+    steps = plan(cache)
+    for index in range(0, len(steps), 2):
+        variants = ("standard", "minimal") if index % 4 == 0 else ("minimal", "standard")
+        for variant in variants:
+            for step in steps[index:index + 2]:
+                yield variant, step
+
+
+def worker_args(variant):
+    script = {"standard": "/round2_m7.py", "minimal": "/round2_m7_minimal.py"}[variant]
+    return [script, "--worker"]
+
+
+def profile_command(command):
+    index = command.index("python3") + 1
+    return [*command[:index], "-X", "importtime", *command[index:], "--imports-only"]
+
+
+def top_imports(lines):
+    rows = []
+    for line in lines:
+        if not line.startswith("import time:"):
+            continue
+        fields = line.removeprefix("import time:").split("|", 2)
+        if len(fields) == 3 and fields[0].strip().isdigit() and fields[1].strip().isdigit():
+            rows.append({"module": fields[2].strip(), "self_us": int(fields[0]),
+                         "cumulative_us": int(fields[1])})
+    if not rows:
+        raise ValueError("缺少 M7 importtime 紀錄")
+    return sorted(rows, key=lambda row: row["self_us"], reverse=True)[:10]
+
+
+def worker_command(args, step, target, variant):
+    from tools.attribution import desktop
+
+    command = desktop.command(step, args.data, args.models, args.models, target,
+                              nice=True, timed=True, rust_binary=args.rust_binary)
+    command[2:2] = ["--label", "seggpt.local=i31"]
+    if step.language == "python":
+        worker = worker_args(variant)
+        script = Path(__file__).resolve().with_name(Path(worker[0]).name)
+        command[2:2] = ["-v", f"{script}:{worker[0]}:ro"]
+        command[command.index("-m"):] = worker
+    else:
+        command[2:2] = ["-e", "SEGGPT_MEMORY_EXPERIMENT=trim", "-e", "SEGGPT_M7=1"]
+    return command
+
+
+def profile_imports(args):
+    """所有計時完成後才啟動獨立程序，依模組自身耗時排序，避免重複計入相依模組。"""
+    from tools.attribution import desktop
+
+    summary = {}
+    step = desktop.Run("python", "cuda", 1, 1)
+    for variant in ("standard", "minimal"):
+        target = args.output / "importtime" / variant
+        target.mkdir(parents=True, exist_ok=True)
+        command = profile_command(worker_command(args, step, target, variant))
+        path = target / "importtime.log"
+        with path.open("w") as log:
+            desktop.run_container(command, timeout=120, check=True, stderr=log)
+        summary[variant] = top_imports(path.read_text(errors="replace").splitlines())
+    desktop.write_json(args.output / "summary.json", {"top_imports_by_self_us": summary})
 
 
 def residency(path):
@@ -117,14 +202,19 @@ def python_worker():
     from tools.onnx_export import common
     import onnxruntime as ort
 
+    if "--imports-only" in sys.argv:
+        return
     mark("imports_done")
     case, = inference.select_cases(common.cases(), 1)
     path, providers = inference.session_config(Path("/models"), 1, "cuda")
     options = ort.SessionOptions()
     options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
-    measure_python(lambda: inference.create_session(ort, path, providers, options),
-                   lambda: common.load(case),
-                   lambda session, images: inference.predict(common, session, images))
+    mask = measure_python(lambda: inference.create_session(ort, path, providers, options),
+                          lambda: common.load(case),
+                          lambda session, images: inference.predict(common, session, images)[0])
+    with open("/output/m7.mask", "wb") as stream:
+        stream.write(f"{mask.shape[0]} {mask.shape[1]}\n".encode())
+        stream.write(mask.tobytes())
 
 
 def main():
@@ -147,28 +237,20 @@ def main():
     files = [args.models / "seggpt_n1.onnx",
              *(metadata.parent / name for name in (case["target"], reference["image"], reference["mask"]))]
     for cache in ("warm", "cold"):
-        for step in plan(cache):
-            target = args.output / cache / step.name
+        for variant, step in runs(cache):
+            target = args.output / cache / variant / step.name
             if (target / "result.json").is_file():
                 old = json.loads((target / "result.json").read_text())
-                if (old.get("startup_monotonic_seconds") and
-                        verified(old.get("file_cache_residency", {}), cache) and desktop.completed_result(old)):
+                if (old.get("startup_monotonic_seconds") and old.get("import_variant") == variant
+                        and (step.language != "python" or (target / "m7.mask").is_file())
+                        and verified(old.get("file_cache_residency", {}), cache) and desktop.completed_result(old)):
                     continue
 
             def work():
                 if target.exists():
                     desktop.archive_cell([target], "incomplete-cache-evidence")
                 target.mkdir(parents=True)
-                command = desktop.command(step, args.data, args.models, args.models, target,
-                                          nice=True, timed=True, rust_binary=args.rust_binary)
-                command[2:2] = ["--label", "seggpt.local=i31"]
-                if step.language == "python":
-                    command[2:2] = ["-v", f"{Path(__file__).resolve()}:/round2_m7.py:ro"]
-                    module = command.index("-m")
-                    command[module:] = ["/round2_m7.py", "--worker"]
-                else:
-                    command[2:2] = ["-e", "SEGGPT_MEMORY_EXPERIMENT=trim", "-e", "SEGGPT_M7=1"]
-
+                command = worker_command(args, step, target, variant)
                 launched = None
 
                 def pid():
@@ -198,6 +280,7 @@ def main():
                     raise ValueError("冷啟動計時或 RSS 不完整")
                 with (target / "container.log").open(errors="replace") as log:
                     result["startup_monotonic_seconds"] = startup_marks(launched, log)
+                result["import_variant"] = variant
                 result["file_cache_residency"] = state
                 desktop.write_json(target / "result.json", result)
                 return True
@@ -205,8 +288,13 @@ def main():
             if not desktop.run_cell(750, work, retry=lambda: desktop.archive_cell([target], "window")):
                 break
         else:
+            for step in plan(cache):
+                if step.language == "python":
+                    verify_masks(args.output / cache / "standard" / step.name / "m7.mask",
+                                 args.output / cache / "minimal" / step.name / "m7.mask")
             if cache == "cold":
                 (args.output / "cold-unavailable.json").unlink(missing_ok=True)
+    desktop.run_cell(330, lambda: profile_imports(args))
 
 
 if __name__ == "__main__":
