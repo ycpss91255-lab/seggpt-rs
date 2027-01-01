@@ -1,0 +1,40 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools.attribution.dgx import audit
+
+
+class AuditTest(unittest.TestCase):
+    def test_maps_select_each_engine_library_once(self):
+        maps = """\
+1000-2000 r-xp 0 00:01 7 /opt/ort/libonnxruntime_providers_cuda.so
+2000-3000 r--p 0 00:01 7 /opt/ort/libonnxruntime_providers_cuda.so
+3000-4000 r-xp 0 00:01 8 /usr/lib/libcudnn_ops.so.9.14.0
+4000-5000 r-xp 0 00:01 9 /usr/lib/libc.so.6
+5000-6000 rw-p 0 00:00 0 [heap]
+6000-7000 r-xp 0 00:01 9 /x/onnxruntime_pybind11_state.so
+"""
+        self.assertEqual(audit.mapped(maps), [
+            "/opt/ort/libonnxruntime_providers_cuda.so", "/usr/lib/libcudnn_ops.so.9.14.0",
+            "/x/onnxruntime_pybind11_state.so"])
+
+    def test_profile_counts_node_providers_and_rejects_missing_evidence(self):
+        events = [{"cat": "Node", "name": "a_kernel_time", "dur": 5, "args": {"provider": "CUDAExecutionProvider"}},
+                  {"cat": "Node", "name": "b_kernel_time", "dur": 7, "args": {"provider": "CUDAExecutionProvider"}},
+                  {"cat": "Node", "name": "b_fence_before", "args": {"provider": "CPU"}},
+                  {"cat": "Session", "name": "model_run", "dur": 20}]
+        self.assertEqual(audit.profile(events), {
+            "nodes": {"CUDAExecutionProvider": 2}, "kernel_us": {"CUDAExecutionProvider": 12},
+            "session_us": {"model_run": [20]}})
+        with self.assertRaises(ValueError):
+            audit.profile([])
+
+    def test_session_options_are_read_from_the_runtime_log(self):
+        log = ("Session Options { execution_mode:0 execution_order:DEFAULT enable_cpu_mem_arena:1 "
+               "graph_optimization_level:99 intra_op_param:OrtThreadPoolParams { thread_pool_size: 0 } "
+               "inter_op_param:OrtThreadPoolParams { thread_pool_size: 1 } }")
+        self.assertEqual(audit.session_options(log), {
+            "execution_mode": 0, "enable_cpu_mem_arena": 1, "graph_optimization_level": 99,
+            "intra_op_threads": 0, "inter_op_threads": 1})
+        self.assertIsNone(audit.session_options("no options")["execution_mode"])
