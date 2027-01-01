@@ -9,8 +9,8 @@ img=${SEGGPT_JETSON_IMAGE:-seggpt-jetson7:i46}
 rust=/ws/cache/target-round2/release/seggpt_rs
 mkdir -p "$out"
 dk() { docker run --rm --label seggpt.local=i46 -v "$ws:/ws" -v "$repo:/repo:ro" -w /repo --device nvidia.com/gpu=all \
-  --network none -e SEGGPT_WORKSPACE=/ws -e SEGGPT_TESTSET=/ws/data/testset -e SEGGPT_N8_ARENA_BYTES=$((28 * 1024**3)) "$img" "$@"; }
-exec 8>"$ws/cache/measure.lock"; flock 8
+  --network none -e I46_BUILDER_LEVEL=3 -e SEGGPT_WORKSPACE=/ws -e SEGGPT_TESTSET=/ws/data/testset -e SEGGPT_N8_ARENA_BYTES=$((28 * 1024**3)) "$img" "$@"; }
+exec 8>"$ws/cache/measure.lock" || exit 1; flock 8 || exit 1
 printf 'issue=#46 start=%s expected_end=%s task=smoke level3\n' "$(date -Iseconds)" "$(date -Iseconds -d '+30 min')" > "$ws/cache/measure.owner"
 trap ': > "$ws/cache/measure.owner"' EXIT
 dk python3 -m tools.attribution.jetson.runner "/ws/${out#"$ws"/}/runs" /ws/cache/models "$rust" --smoke > "$out/runner.log" 2>&1

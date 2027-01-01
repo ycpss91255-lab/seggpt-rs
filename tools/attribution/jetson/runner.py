@@ -1,6 +1,8 @@
 """執行 Jetson 對照矩陣及記錄同時序遙測。"""
 
 import argparse
+from functools import lru_cache
+import hashlib
 import json
 from math import isfinite
 import os
@@ -179,6 +181,31 @@ def telemetry(stop, output, worker=lambda: None, collected=None):
         stop.wait(0.5)
 
 
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@lru_cache(maxsize=8)
+def engine_digest(path, inode, size, mtime_ns):
+    return sha256(path)
+
+
+def smoke_engine(models, ep, n):
+    if ep == "cuda":
+        return None
+    path = (models / f"engine_n{n}.engine").resolve(strict=True)
+    stat = path.stat()
+    level = int(os.environ["I46_BUILDER_LEVEL"])
+    if not stat.st_size or level not in range(6):
+        raise ValueError("engine 或 builder level 無效")
+    return dict(sha256=engine_digest(path, stat.st_ino, stat.st_size, stat.st_mtime_ns),
+                builder_level=level, builder_level_source="I46_BUILDER_LEVEL")
+
+
 def execute(step, destination, model, rust, affinity=None, smaps=False):
     ep, n, mode, _, language = step
     destination.mkdir(parents=True, exist_ok=True)
@@ -237,6 +264,8 @@ def execute(step, destination, model, rust, affinity=None, smaps=False):
             result["smaps"] = sampler.result()
             if "error" in result["smaps"]:
                 result["status"] = "failed"
+    if mode == "smoke":
+        result["engine"] = smoke_engine(model.parent, ep, n)
     result["step"] = step
     if mode == "long" and result["status"] == "complete" and not long_complete(result):
         result["status"] = "failed"
@@ -308,6 +337,8 @@ def main():
             if done.is_file():
                 previous = json.loads(done.read_text())
                 if (previous.get("status") == "complete"
+                        and (mode != "smoke" or ("engine" in previous and
+                             previous["engine"] == smoke_engine(model.parent, ep, n)))
                         and (mode != "long" or (previous.get("step") == [ep, n, mode, pair, language]
                                                and long_complete(previous)))):
                     if args.smaps != ("smaps" in previous):

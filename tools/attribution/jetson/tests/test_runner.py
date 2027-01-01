@@ -81,3 +81,21 @@ class RunnerTest(unittest.TestCase):
             except SystemExit as error:
                 self.fail(f"配對參數解析失敗 {error}")
             plan.assert_called_once_with(8, 10)
+
+    def test_smoke_engine_identity(self):
+        import hashlib
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        self.assertTrue(hasattr(runner, "smoke_engine"))
+        with TemporaryDirectory() as tmp, patch.dict("os.environ", {"I46_BUILDER_LEVEL": "3"}):
+            root = Path(tmp)
+            (root / "engine_n1.engine").symlink_to("actual")
+            with self.assertRaises(FileNotFoundError):
+                runner.smoke_engine(root, "tensorrt", 1)
+            (root / "actual").write_bytes(b"abc")
+            info = runner.smoke_engine(root, "tensorrt", 1)
+            self.assertEqual(info["sha256"], hashlib.sha256(b"abc").hexdigest())
+            self.assertEqual(info["builder_level"], 3)
+            self.assertIsNone(runner.smoke_engine(root, "cuda", 1))
+            self.assertIn("I46_BUILDER_LEVEL=3", (Path(runner.__file__).parent / "jp7/smoke.sh").read_text())
