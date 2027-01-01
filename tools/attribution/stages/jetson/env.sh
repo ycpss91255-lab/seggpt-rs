@@ -7,7 +7,7 @@ data=$ws/data
 models=$ws/output/onnx
 contexts=$ws/cache/contexts
 rust=$ws/cache/target-round2/release/seggpt_rs
-results=$ws/output/i46-round2
+results=${SEGGPT_ROUND2_RESULTS:-$ws/output/i46-round2}
 test -x "$rust"
 # 桌機工具以 /contexts/seggpt_nN.onnx 讀 EPContext；engine 依模型所在目錄解析。
 # 連結指向容器內 /ws/cache 的絕對路徑（desktop.py 於 TensorRT 格唯讀掛載）。
