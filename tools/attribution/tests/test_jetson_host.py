@@ -142,6 +142,20 @@ class JetsonHostTest(unittest.TestCase):
             self.assertTrue(raw and all("\tRAM " in line for line in raw))
             self.assertIn("\t1300500000", (root / "host-gpufreq.tsv").read_text())
 
+    def test_gpu_start_temperature_falls_back_to_tj_when_gpu_zone_has_no_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for index, kind in enumerate(("gpu-thermal", "tj-thermal")):
+                zone = Path(temp) / f"thermal_zone{index}"
+                zone.mkdir()
+                (zone / "type").write_text(kind + "\n")
+                if kind == "tj-thermal":
+                    (zone / "temp").write_text("45750\n")
+                # 實機 gpu-thermal 的 temp 讀取回傳 ENODATA；此處以缺檔模擬 OSError。
+            with jetson(), patch.object(jetson_host, "THERMAL", Path(temp)):
+                reading = desktop.gpu_start_temperature()
+        self.assertEqual(reading["temperature_c"], 45.75)
+        self.assertEqual(reading["zone"], "tj-thermal")
+
     def test_gpu_start_temperature_reads_gpu_thermal_zone(self):
         with tempfile.TemporaryDirectory() as temp:
             for index, (kind, milli) in enumerate((("cpu-thermal", "50000"), ("gpu-thermal", "61625"))):

@@ -111,14 +111,23 @@ def monitor_gpu(destination):
 
 
 def gpu_start_temperature():
+    """GPU 溫度區；GPU 區讀不到（實機常回 ENODATA）時改用 tj，並記錄來源。"""
+    zones = {}
     for zone in sorted(THERMAL.glob("thermal_zone*")):
         try:
-            if (zone / "type").read_text().strip() == "gpu-thermal":
-                return {"timestamp_utc": datetime.now(timezone.utc).strftime("%Y/%m/%d %H:%M:%S.%f")[:-3],
-                        "temperature_c": int((zone / "temp").read_text()) / 1000}
+            zones[(zone / "type").read_text().strip()] = zone
         except OSError:
             continue
-    raise RuntimeError("找不到 gpu-thermal 溫度區")
+    for kind in ("gpu-thermal", "tj-thermal"):
+        if kind not in zones:
+            continue
+        try:
+            milli = int((zones[kind] / "temp").read_text())
+        except (OSError, ValueError):
+            continue
+        return {"timestamp_utc": datetime.now(timezone.utc).strftime("%Y/%m/%d %H:%M:%S.%f")[:-3],
+                "temperature_c": milli / 1000, "zone": kind}
+    raise RuntimeError("gpu-thermal 與 tj-thermal 都讀不到溫度")
 
 
 def rust_binary(name):
