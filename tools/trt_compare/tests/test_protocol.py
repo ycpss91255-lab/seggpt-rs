@@ -54,6 +54,15 @@ class ArgumentsTest(unittest.TestCase):
         self.assertIn("--verbose", args)
         self.assertFalse([arg for arg in args if arg.startswith("--saveEngine")])
 
+    def test_limited_build_uses_the_seggpt_rs_workspace_cap(self):
+        for version in ("trt10", "trt11"):
+            args = protocol.arguments(("limited", 8, 1, version))
+            self.assertIn("--memPoolSize=workspace:2048", args)
+            self.assertIn("--verbose", args)
+            self.assertFalse([arg for arg in args if arg.startswith("--saveEngine")])
+        self.assertFalse([arg for arg in protocol.arguments(("build", 8, 1, "trt10"))
+                          if arg.startswith("--memPoolSize")])
+
 
 if __name__ == "__main__":
     unittest.main()

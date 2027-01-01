@@ -9,6 +9,8 @@ IMAGES = {
 VERSIONS = tuple(IMAGES)
 # trtexec 11 預設強型別、spin-wait、CUDA Graph，並略過資料傳輸；10 的預設相反。
 BUILD_FLAGS = {"trt10": ["--stronglyTyped"], "trt11": []}
+# 和 seggpt_rs 傳給 TensorRT EP 的 2 GiB 上限相同，單位為 MiB。
+LIMITED_WORKSPACE = "--memPoolSize=workspace:2048"
 RUN_FLAGS = {
     "trt10": ["--useSpinWait"],
     "trt11": ["--noCudaGraph", "--includeDataTransfers"],
@@ -27,8 +29,10 @@ def rounds(kind, prompts, repeats):
 def arguments(step):
     kind, n, _, version = step
     engine = f"/engine/{version}-n{n}.plan"
-    if kind in ("build", "diagnose"):
-        output = ["--verbose"] if kind == "diagnose" else [f"--saveEngine={engine}"]
+    if kind in ("build", "diagnose", "limited"):
+        output = ["--verbose"] if kind != "build" else [f"--saveEngine={engine}"]
+        if kind == "limited":
+            output.append(LIMITED_WORKSPACE)
         return [f"--onnx=/onnx/seggpt_n{n}.onnx", "--noTF32", "--builderOptimizationLevel=3",
                 "--skipInference", *output, *BUILD_FLAGS[version]]
     duration = {"latency": 0, "sustain": 600}[kind]

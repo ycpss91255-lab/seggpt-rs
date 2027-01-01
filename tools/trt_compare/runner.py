@@ -17,7 +17,8 @@ from tools.trt_compare.protocol import IMAGES, arguments, rounds
 
 TIMEOUT_SECONDS = 3600
 # 一組兩格的預估秒數，只用來告知共用者何時結束。
-EXPECTED_SECONDS = {"build": 1800, "diagnose": 1800, "latency": 1200, "sustain": 1400}
+EXPECTED_SECONDS = {"build": 1800, "diagnose": 1800, "limited": 1800,
+                    "latency": 1200, "sustain": 1400}
 
 
 @dataclass
