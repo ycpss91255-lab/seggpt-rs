@@ -20,13 +20,16 @@
 ```sh
 docker build -t seggpt-dgx:i48-shared tools/attribution/dgx
 run() {
-  docker run --rm --network host --device nvidia.com/gpu=all -v "$WS:/ws" -w /ws/src/repo \
+  docker run --rm --network host -v /sys:/sys:ro --device nvidia.com/gpu=all \
+    -v "$WS:/ws" -w /ws/src/repo \
     -e SEGGPT_WORKSPACE=/ws -e SEGGPT_TESTSET=/ws/data/testset -e PYTHONPATH=/ws/src/repo \
     -e CARGO_HOME=/ws/cache/cargo -e CARGO_TARGET_DIR=/ws/cache/target seggpt-dgx:i48-shared "$@"
 }
 run cargo build --manifest-path rust/seggpt_rs/Cargo.toml --locked --release \
   --no-default-features --features jetson --bins
 ```
+
+在 rootless Docker 使用 host network 時，容器的 `/sys` 是空的，ORT 讀不到 CPU 資訊就會在載入時中止，所以要以唯讀方式掛入主機的 `/sys`。
 
 模型目錄需要 `seggpt_n{1,2,4,8}.onnx`。以下指令建立 N=1 的 engine 與 EPContext，其他 N 以相同方式執行：
 
