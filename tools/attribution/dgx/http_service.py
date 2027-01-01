@@ -5,6 +5,7 @@ from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 from threading import Lock
 from time import perf_counter
 
@@ -17,12 +18,40 @@ def parse(content_type, body, n):
     fields = {name: [] for name in ("target", "refs", "masks")}
     for part in BytesParser(policy=policy.default).parsebytes(mime).iter_parts():
         fields[part.get_param("name", header="content-disposition")].append(part.get_payload(decode=True))
+    return checked(fields, n)
+
+
+def parse_split(content_type, body, n):
+    parser = BytesParser(policy=policy.default)
+    boundary = parser.parsebytes(f"Content-Type: {content_type}\r\n\r\n".encode()).get_boundary()
+    if not boundary:
+        raise ValueError("缺少 multipart 邊界")
+    # 補齊首行的換行，讓每次搜尋都能直接比對固定前綴。
+    body = b"\r\n" + body
+    delimiter = re.compile(rb"\r\n--" + re.escape(boundary.encode()) + rb"(--)?[ \t]*(?:\r\n|\Z)")
+    fields = {name: [] for name in ("target", "refs", "masks")}
+    start = None
+    for match in delimiter.finditer(body):
+        if start is not None:
+            end = body.find(b"\r\n\r\n", start, match.start())
+            if end < 0:
+                raise ValueError("缺少欄位標頭")
+            headers = parser.parsebytes(body[start:end])
+            name = headers.get_param("name", header="content-disposition")
+            fields[name].append(body[end + 4:match.start()])
+        if match[1]:
+            return checked(fields, n)
+        start = match.end()
+    raise ValueError("缺少結束邊界")
+
+
+def checked(fields, n):
     if [len(fields[name]) for name in fields] != [1, n, n]:
         raise ValueError("prompt 圖片數量不符")
     return fields["target"][0], fields["refs"], fields["masks"]
 
 
-def server(port, n, infer):
+def server(port, n, infer, parse_body=parse):
     # 與 Rust 服務相同，同時只准入一筆推論，其餘立即回 429。
     admission = Lock()
 
@@ -62,7 +91,7 @@ def server(port, n, infer):
                 length = int(self.headers["Content-Length"])
                 if not 0 < length <= BODY_LIMIT:
                     raise ValueError("請求長度超出限制")
-                result = infer(*parse(self.headers["Content-Type"], self.rfile.read(length), n))
+                result = infer(*parse_body(self.headers["Content-Type"], self.rfile.read(length), n))
             except (KeyError, TypeError, ValueError):
                 self.respond(400, {"error": "請求格式不符"})
                 return
@@ -88,6 +117,7 @@ def main():
     parser.add_argument("--n", required=True, type=int)
     parser.add_argument("--port", type=int, default=8888)
     parser.add_argument("--optimized", action="store_true", help="改用最佳化的前後處理與遮罩編碼")
+    parser.add_argument("--split-multipart", action="store_true", help="依行首邊界切割 multipart 內容")
     args = parser.parse_args()
     selected = providers(args.ep, args.n)
     options = ort.SessionOptions()
@@ -122,7 +152,7 @@ def main():
             return b'{"mask":' + postprocess.encode(mask) + b"," + json.dumps(details, separators=(",", ":"))[1:].encode()
         return {"mask": mask.ravel().tolist(), **details}
 
-    server(args.port, args.n, infer).serve_forever()
+    server(args.port, args.n, infer, parse_split if args.split_multipart else parse).serve_forever()
 
 
 if __name__ == "__main__":

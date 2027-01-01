@@ -15,6 +15,8 @@ from tools.attribution.dgx.protocol import RETAIN, rotated
 from tools.attribution.dgx.runner import pending, wait_quiet
 
 
+WORKER_VERSIONS = ("baseline", "optimized", "rust")
+PARSER_VERSIONS = ("optimized", "split", "rust")
 PORT = 18888
 LOADS = {"closed1": 1, "closed4": 4, "open4": 4}
 
@@ -29,9 +31,11 @@ def plan():
     return services
 
 
-def worker_plan():
-    return [(pair, ep, workers, variant) for pair in (1, 2, 3) for ep in ("cuda", "tensorrt") for workers in (2, 4)
-            for variant in rotated(("baseline", "optimized", "rust"), pair)]
+def worker_plan(parser=False):
+    counts = (1, 2) if parser else (2, 4)
+    versions = PARSER_VERSIONS if parser else WORKER_VERSIONS
+    return [(pair, ep, workers, variant) for pair in (1, 2, 3) for ep in ("cuda", "tensorrt") for workers in counts
+            for variant in rotated(versions, pair)]
 
 
 def shared_rate(completed):
@@ -59,8 +63,10 @@ def fleet(ep, n, variant, workers, models, binaries):
         command = service(ep, n, "rust" if variant == "rust" else "python", models, binaries)
         if variant != "rust":
             command[command.index("--port") + 1] = str(PORT + index)
-        if variant == "optimized":
+        if variant in ("optimized", "split"):
             command.append("--optimized")
+        if variant == "split":
+            command.append("--split-multipart")
         rows.append((command, f"127.0.0.1:{PORT + index}"))
     return rows
 
@@ -99,8 +105,12 @@ def main():
     for name in ("output", "models", "binaries", "data"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--duration", type=int, default=60)
-    parser.add_argument("--workers", action="store_true", help="改跑 2／4 個 worker 程序的三版本對照")
+    plans = parser.add_mutually_exclusive_group()
+    plans.add_argument("--parser", action="store_true", help="比較 multipart 解析器與 Rust 服務")
+    plans.add_argument("--workers", action="store_true", help="改跑 2／4 個 worker 程序的三版本對照")
     args = parser.parse_args()
+    controlled = args.workers or args.parser
+    suite = "http-parser" if args.parser else "http-workers" if args.workers else "http"
     args.output.mkdir(parents=True, exist_ok=True)
     cores = telemetry.big_cores()
     small = sorted(set(range(os.cpu_count())) - cores)[:2]
@@ -125,7 +135,7 @@ def main():
                     for command, address in services:
                         children.append(subprocess.Popen(
                             ["taskset", "-c", service_cpus, *command], stdout=log, stderr=log,
-                            env={**os.environ, **(RETAIN if args.workers else {}), "SEGGPT_HTTP_BIND": address}))
+                            env={**os.environ, **(RETAIN if controlled else {}), "SEGGPT_HTTP_BIND": address}))
                     for child, address in zip(children, addresses):
                         wait_ready(child, address)
 
@@ -140,10 +150,12 @@ def main():
                     for child in children:
                         child.wait()
 
-        if args.workers:
-            groups = [(pair, ep, 1, variant, workers, f"{ep}-n1-w{workers}", fleet(
-                ep, 1, variant, workers, args.models, args.binaries), ("baseline", "optimized", "rust"))
-                for pair, ep, workers, variant in worker_plan()]
+        if controlled:
+            versions = PARSER_VERSIONS if args.parser else WORKER_VERSIONS
+            rate_prefix = "parser-" if args.parser else ""
+            groups = [(pair, ep, 1, variant, workers, f"{rate_prefix}{ep}-n1-w{workers}", fleet(
+                ep, 1, variant, workers, args.models, args.binaries), versions)
+                for pair, ep, workers, variant in worker_plan(args.parser)]
         else:
             groups = [(pair, ep, n, language, 1, f"{ep}-n{n}", fleet(
                 ep, n, language, 1, args.models, args.binaries), ("python", "rust"))
@@ -158,8 +170,8 @@ def main():
                              for name in sides}
                 rates[key] = {"pilot_per_second": completed, "offered_per_second": shared_rate(completed)}
                 rates_path.write_text(json.dumps(rates, indent=2) + "\n")
-            loads = {f"w{workers}-closed": workers, f"w{workers}-open": 4 * workers} if args.workers else LOADS
-            prefix = f"http-workers-{ep}-n{n}" if args.workers else f"http-{key}"
+            loads = {f"w{workers}-closed": workers, f"w{workers}-open": 4 * workers} if controlled else LOADS
+            prefix = f"{suite}-{ep}-n{n}"
             waiting = {load: path for load in loads
                        if pending(path := args.output / f"{prefix}-{load}-p{pair}-{side}")}
             if not waiting:
@@ -175,9 +187,9 @@ def main():
                         result = load(rate, loads[name], args.duration)
                     finally:
                         sampler.finish()
-                    cell = {"suite": "http-workers" if args.workers else "http", "ep": ep, "n": n, "load": name,
+                    cell = {"suite": suite, "ep": ep, "n": n, "load": name,
                             "pair": pair, "language": "rust" if side == "rust" else "python"}
-                    if args.workers:
+                    if controlled:
                         cell["variant"] = side
                     result.update(status="complete", gate=gate, rate=rate, parallel=loads[name], cell=cell)
                     (path / "result.json").write_text(json.dumps(result) + "\n")

@@ -214,3 +214,58 @@ class HttpRunnerTests(unittest.TestCase):
         self.assertEqual(python[python.index("--model") + 1], "/m/instance_n2_ctx.onnx")
         self.assertEqual(rust, ["/b/seggpt-http", "--tensorrt-context", "/m", "instance", "2"])
         self.assertEqual(http_runner.service("cuda", 1, "rust", Path("/m"), Path("/b"))[1:3], ["--ep", "cuda"])
+
+
+class ParserTests(unittest.TestCase):
+    def test_split_preserves_interleaved_binary_fields(self):
+        self.assertTrue(hasattr(http_service, "parse_split"))
+        boundary = http_load.BOUNDARY
+        data = b"\xff\r\n--\x00--" + boundary.encode() + b"\r\n--" + boundary.encode() + b"x\r\n"
+        fields = [("masks", data), ("refs", b"a"), ("target", data), ("refs", data), ("masks", b"b")]
+        body = b"".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'.encode()
+                        + value + b"\r\n" for key, value in fields) + f"--{boundary}--\r\n".encode()
+        mime = f'multipart/form-data; boundary="{boundary}"'
+        self.assertEqual(http_service.parse_split(mime, body, 2), http_service.parse(mime, body, 2))
+        with self.assertRaises(ValueError):
+            http_service.parse_split(mime, body, 1)
+
+    def test_split_changes_only_the_parser(self):
+        from pathlib import Path
+        args = (2, Path("/m"), Path("/b"))
+        optimized = http_runner.fleet("cuda", 1, "optimized", *args)
+        self.assertEqual(http_runner.fleet("cuda", 1, "split", *args),
+                         [(cmd + ["--split-multipart"], address) for cmd, address in optimized])
+
+    def test_parser_plan_rotates_versions_and_separates_rates(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as root, patch("sys.argv", ["runner", root, root, root, root, "--parser"]), \
+                patch.object(http_runner.telemetry, "big_cores", return_value={2}), \
+                patch.object(http_runner.telemetry, "Sampler"), patch.object(http_runner, "wait_quiet", return_value={}), \
+                patch.object(http_runner, "request", return_value=b""), patch.object(http_runner, "wait_ready"), \
+                patch.object(http_runner.subprocess, "Popen"), patch("builtins.print"), \
+                patch.object(http_runner, "drive", return_value={"minutes": [{"completed_per_second": 10}]}):
+            rates = Path(root) / "http-rates.json"
+            rates.write_text('{"cuda-n1-w2": {}}')
+            try:
+                http_runner.main()
+            except SystemExit as error:
+                self.fail(error)
+            records = json.loads(rates.read_text())
+            self.assertEqual(records.pop("cuda-n1-w2"), {})
+            self.assertEqual(len(records), 4)
+            self.assertEqual(len(list(Path(root).glob("*/result.json"))), 72)
+            for ep in ("cuda", "tensorrt"):
+                for workers in (1, 2):
+                    for pair in (1, 2, 3):
+                        for version in ("optimized", "split", "rust"):
+                            for load, parallel, rate in (("closed", workers, None), ("open", workers * 4, 8)):
+                                name = f"http-parser-{ep}-n1-w{workers}-{load}-p{pair}-{version}"
+                                row = json.loads((Path(root) / name / "result.json").read_text())
+                                self.assertEqual((row["cell"]["suite"], row["parallel"], row["rate"]),
+                                                 ("http-parser", parallel, rate))
+        plan = http_runner.worker_plan(parser=True)
+        self.assertEqual([v for _, ep, w, v in plan if ep == "cuda" and w == 1][::3],
+                         ["optimized", "split", "rust"])

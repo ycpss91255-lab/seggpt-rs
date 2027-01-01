@@ -122,3 +122,11 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(row["gc.ms_max"], 0)
         result["cell"]["mode"] = "warm"
         self.assertEqual(summary.metrics(result, GPU, [], set()), summary.metrics(process(0), GPU, [], set()))
+
+    def test_parser_comparisons_use_only_matching_rounds(self):
+        runs = [({"suite": "http-parser", "ep": "cuda", "n": 1, "load": "w1-open", "pair": pair,
+                  "variant": variant}, {"x": value})
+                for pair, variant, value in [(1, "optimized", 10), (1, "split", 6), (1, "rust", 5), (2, "split", 9)]]
+        report = summary.compare(runs).get("http-parser/cuda/n1/w1-open", {})
+        self.assertEqual({name: row["x"]["difference"]["mean"] for name, row in report.items()},
+                         {"split-optimized": -4, "rust-split": -1, "rust-optimized": -5})

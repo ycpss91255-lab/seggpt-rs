@@ -80,6 +80,12 @@ run python3 -m tools.attribution.dgx.summary "$OUT" > "$WS/output/round3/summary
 run python3 -m tools.attribution.dgx.public_data "$OUT" /ws/output/round3.tar.gz --prefix round3 --omit 主機名稱
 ```
 
+要分辨 multipart 解析對 HTTP 延遲的影響，請在彙整與封存前執行下列指令。固定 N=1，在 CUDA、TensorRT 各用 1／2 個 worker 跑 3 輪開、閉迴路。`split` 只比 `optimized` 多開 `--split-multipart`，依行首邊界切割影像，並以 Rust 作為對照。到達率另行試跑。
+
+```sh
+run python3 -m tools.attribution.dgx.http_runner "$OUT" /ws/models "$BIN" /ws/data/testset --parser
+```
+
 ## 測試
 
 ```sh
