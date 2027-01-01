@@ -161,6 +161,16 @@ class ColdStartTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             round2_m7.top_imports(["no evidence"])
 
+    def test_primary_startup_excludes_decode_and_sampler_pause(self):
+        self.assertTrue(hasattr(round2_m7, "durations"))
+        marks = dict(zip(round2_m7.STAGES, [10, 12, 16, 17, 20, 27, 32]))
+        actual = round2_m7.durations(marks)
+        self.assertEqual(actual, {"imports": 2, "session_setup": 4, "trim": 1,
+                                  "decode": 3, "sampler_pause": 7, "first_inference": 5,
+                                  "including_decode": 15, "excluding_decode": 12})
+        changed = dict(marks, decode_done=25, infer_start=35, first_done=40)
+        self.assertEqual(round2_m7.durations(changed)["excluding_decode"], 12)
+
     def test_rust_worker_marks_match_python_boundaries(self):
         from pathlib import Path
 

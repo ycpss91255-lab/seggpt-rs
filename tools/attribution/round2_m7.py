@@ -38,6 +38,15 @@ def check_marks(marks):
         raise ValueError("M7 啟動打點缺漏或順序錯誤")
 
 
+def durations(marks):
+    """以 worker 單調時鐘計算，排除 IDLE 到收到 RUN 的等待。"""
+    names = ("imports", "session_setup", "trim", "decode", "sampler_pause", "first_inference")
+    parts = {name: marks[end] - marks[start]
+             for name, start, end in zip(names, STAGES[:-1], STAGES[1:], strict=True)}
+    active = parts["imports"] + parts["session_setup"] + parts["trim"] + parts["first_inference"]
+    return {**parts, "including_decode": active + parts["decode"], "excluding_decode": active}
+
+
 def mark(stage):
     print(f"M7 {stage} {monotonic():.9f}", file=sys.stderr, flush=True)
 
@@ -280,6 +289,7 @@ def main():
                     raise ValueError("冷啟動計時或 RSS 不完整")
                 with (target / "container.log").open(errors="replace") as log:
                     result["startup_monotonic_seconds"] = startup_marks(launched, log)
+                result["startup_seconds"] = durations(result["startup_monotonic_seconds"])
                 result["import_variant"] = variant
                 result["file_cache_residency"] = state
                 desktop.write_json(target / "result.json", result)
