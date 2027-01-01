@@ -228,9 +228,9 @@ def main():
     path = args.raw / "host-tegrastats.tsv"
     host = [item for line in path.read_text().splitlines() if (item := host_reading(line))] if path.is_file() else []
     # 舊資料沿用 4／6，續跑中的奇數尾對也要列出下一對。
-    counts = {"warm": 4, "cold": 6}
+    counts = {"warm": 4, "cold": 6, "long": 0}
     for directory in args.raw.glob("*-n*-*-*-*"):
-        match = re.fullmatch(r"(?:cuda|tensorrt)-n[1248]-(warm|cold)-([0-9]+)-(?:rust|python)", directory.name)
+        match = re.fullmatch(r"(?:cuda|tensorrt)-n[1248]-(warm|cold|long)-([0-9]+)-(?:rust|python)", directory.name)
         if match:
             mode, number = match.groups()
             pair = int(number)
@@ -245,10 +245,13 @@ def main():
         options.add_argument("--mode", action="append")
         options.add_argument("--warm-pairs", type=int, default=counts["warm"])
         options.add_argument("--cold-pairs", type=int, default=counts["cold"])
+        options.add_argument("--long-pairs", type=int)
         config, _ = options.parse_known_args(command)
         modes = config.mode
-        counts = {"warm": config.warm_pairs, "cold": config.cold_pairs}
-    for step in select(plan(counts["warm"], counts["cold"]), modes=modes):
+        counts.update(warm=config.warm_pairs, cold=config.cold_pairs)
+        if "long" in (modes or ()):
+            counts["long"] = config.long_pairs or 2
+    for step in select(plan(counts["warm"], counts["cold"], counts["long"] or None), modes=modes):
         ep, n, mode, pair, language = step
         directory = args.raw / f"{ep}-n{n}-{mode}-{pair}-{language}"
         result_path = directory / "result.json"
