@@ -47,6 +47,12 @@ class WorkerTest(unittest.TestCase):
         worker.measure("warm", lambda: next(calls), rows.append)
         self.assertEqual(rows, list(range(5, 105)))
 
+    def test_diagnostics_record_thirty_samples_after_warmup(self):
+        calls = iter(range(200))
+        rows = []
+        worker.measure("diagnostic", lambda: next(calls), rows.append)
+        self.assertEqual(rows, list(range(5, 35)))
+
     def test_cold_measures_first_call(self):
         calls = iter(range(10))
         rows = []

@@ -51,7 +51,7 @@ def measure(mode, infer, emit, *, begin=lambda: None):
     begin()
     deadline = perf_counter() + 600
     count = 0
-    while count < {"warm": 100, "cold": 1, "sustain": 0}[mode] or (
+    while count < {"warm": 100, "diagnostic": 30, "cold": 1, "sustain": 0}[mode] or (
         mode == "sustain" and perf_counter() < deadline
     ):
         emit(infer())
