@@ -57,9 +57,9 @@ class SummaryTest(unittest.TestCase):
         result["events"][:0] = [{"event": "stage", "name": "interpreter", "time": 1.2, "VmRSS": 10, "RssAnon": 4},
                                 {"event": "stage", "name": "session", "time": 1.9, "VmRSS": 60, "RssAnon": 50}]
         row = summary.metrics(result, GPU, [], set())
-        self.assertAlmostEqual(row["stage_ms.interpreter"], 200)
+        self.assertAlmostEqual(row.get("stage_ms.runtime", 0), 200)
         self.assertAlmostEqual(row["stage_ms.session"], 700)
-        self.assertEqual((row["rss_kib.interpreter"], row["anon_kib.session"]), (10, 50))
+        self.assertEqual((row["rss_kib.runtime"], row["anon_kib.session"]), (10, 50))
 
     def test_comparisons_pair_variants_within_the_same_round(self):
         def run(variant, pair, value):
@@ -152,3 +152,47 @@ class SummaryTest(unittest.TestCase):
                 for v in ("optimized", "optimized-cv1", "rust-optimized")]
         self.assertTrue({"optimized-cv1-optimized", "rust-optimized-optimized-cv1"}
                         <= summary.compare(runs)["matrix/cuda/n1"].keys())
+
+    def test_runtime_load_trim_and_threads_leave_events_unchanged(self):
+        result = process(0, "rust", mode="cold")
+        result["events"][0]["cv_threads"] = 1
+        result["events"][:0] = [{"event": "stage", "name": name, "time": t, "VmRSS": 1, "RssAnon": 1}
+                                for name, t in (("process", 1.1), ("decode", 1.25), ("session", 1.75))]
+        row = summary.metrics(result, GPU, [], set())
+        self.assertIn("stage_ms.runtime", row)
+        self.assertEqual(result["events"][0]["name"], "process")
+        self.assertEqual((row["load_ms"], row["trim_ms"], row["cv_threads"]), (250, 250, 1))
+
+    def test_startup_medians_use_complete_rounds_only(self):
+        runs = [(process(0, suite="startup", variant=v, pair=p)["cell"], {"x": value})
+                for p, v, value in [(1, "baseline", 10), (1, "lean", 4), (2, "baseline", 8), (2, "lean", 2),
+                                    (3, "baseline", 40)]]
+        rows = summary.compare(runs).get("startup/cuda/n1", {})
+        self.assertIn("lean-baseline", rows)
+        row = rows["lean-baseline"]["x"]
+        self.assertEqual((row["reference_median"], row["candidate_median"]), (9, 3))
+
+    def test_optional_diagnostics_keep_counts_and_first_decode_separate(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        self.assertTrue(hasattr(summary, "diagnostics"))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(summary.diagnostics(root), {})
+            (root / "png.json").write_text(json.dumps([
+                {"pair": 1, "language": language, "decode_ms": [first] + [2] * 30}
+                for language, first in (("python", 8), ("rust", 10))]))
+            (root / "memory.json").write_text(json.dumps([
+                {"pair": 1, "ep": "cuda", "count": n, "n": 1, "variant": v, "total": {"pss_kib": n * x},
+                 "workers": [{"pss_kib": x}] * n} for n in (1, 2) for v, x in (("baseline", 9), ("rust", 6))]))
+            (root / "startup.json").write_text(json.dumps({"commands": {"isolated": [1, 3]}}))
+            (root / "imports-lean").mkdir()
+            (root / "imports-lean/importtime.log").write_text("import time:  7 | 10 |   numpy\n")
+            report = summary.diagnostics(root)
+        self.assertEqual(report["png"]["first_ms"]["difference"]["mean"], 2)
+        self.assertEqual(report["png"]["repeat_ms"]["python_median"], 2)
+        self.assertEqual(report["startup_ms"]["isolated"]["median"], 2)
+        self.assertEqual(report["importtime_us"]["lean"]["numpy"]["self"], 7)
+        self.assertEqual(report["memory"]["memory/cuda/n1/w2"]["rust-baseline"]["pss_kib"]["candidate_median"], 12)

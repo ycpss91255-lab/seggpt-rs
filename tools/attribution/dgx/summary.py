@@ -24,10 +24,14 @@ COMPARISONS = {
                ("optimized-cv1", "optimized"), ("rust-optimized", "optimized-cv1")),
     "tail": (*VERSIONS, *OPTIMIZED),
     "http-workers": VERSIONS,
+    "memory": VERSIONS,
     "http-parser": (("split", "optimized"), ("rust", "split"), ("rust", "optimized")),
     "core": (("shared", "optimized"), ("rust-optimized", "shared"), ("rust-optimized", "optimized"),
              ("rust", "shared"), ("rust", "optimized")),
-    "startup": (("rust", "baseline"), ("pyc", "baseline"), ("tensors-nocv2", "tensors")),
+    "startup": (("rust", "baseline"), ("pyc", "baseline"), ("tensors-nocv2", "tensors"),
+                ("openblas1", "baseline"), ("isolated", "baseline"), ("lazy", "baseline"),
+                ("lean", "baseline"), ("tensors-lean", "tensors-nocv2"), ("rust", "lean"),
+                ("rust", "tensors-lean")),
     "cores": (("python-t10-big", "python-t10-any"), ("rust-t10-big", "rust-t10-any"),
               ("rust-t10-big", "python-t10-big")),
 }
@@ -73,10 +77,17 @@ def metrics(result, gpu, system, big_cores):
     row = {**latency(samples), **conditions(gpu, system, start, end, big_cores), "inferences": len(samples),
            "ready_ms": 1000 * (markers["ready"]["time"] - result["started"]),
            "idle_rss_kib": markers["ready"]["VmRSS"], "peak_rss_kib": markers["done"]["VmHWM"]}
+    if "cv_threads" in markers["ready"]:
+        row["cv_threads"] = markers["ready"]["cv_threads"]
     previous = result["started"]
     for event in result["events"]:
         if event["event"] == "stage":
             name = event["name"]
+            if name in ("interpreter", "process"):
+                name = "runtime"
+            if name == "session":
+                row["load_ms"] = 1000 * (previous - result["started"])
+                row["trim_ms"] = 1000 * (markers["ready"]["time"] - event["time"])
             row.update({f"stage_ms.{name}": 1000 * (event["time"] - previous), f"rss_kib.{name}": event["VmRSS"],
                         f"anon_kib.{name}": event["RssAnon"]})
             previous = event["time"]
@@ -128,6 +139,7 @@ def paired(runs):
             python, rust = values
             report[name][metric] = {
                 "python": python, "rust": rust,
+                "python_median": median(python), "rust_median": median(rust),
                 "difference": interval([b - a for a, b in zip(python, rust)]),
                 "percent": interval([100 * (b - a) / a for a, b in zip(python, rust)]) if all(python) else None,
             }
@@ -153,6 +165,7 @@ def compare(runs):
                     continue
                 report[name].setdefault(f"{candidate}-{reference}", {})[metric] = {
                     "reference": before, "candidate": after,
+                    "reference_median": median(before), "candidate_median": median(after),
                     "difference": interval([b - a for a, b in zip(before, after)]),
                     "percent": interval([100 * (b - a) / a for a, b in zip(before, after)]) if all(before) else None}
     return dict(report)
@@ -212,13 +225,44 @@ def read_lines(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def diagnostics(raw):
+    report = {}
+    if (path := raw / "startup.json").is_file():
+        commands = json.loads(path.read_text())["commands"]
+        report["startup_ms"] = {name: {**interval(times), "median": median(times)}
+                                for name, times in commands.items()}
+    if (path := raw / "png.json").is_file():
+        runs = []
+        for item in json.loads(path.read_text()):
+            times = item["decode_ms"]
+            cell = {"suite": "png", "ep": "cpu", "n": 1, "pair": item["pair"], "language": item["language"]}
+            runs.append((cell, {"first_ms": times[0], "repeat_ms": median(times[1:])}))
+        report["png"] = paired(runs).get("png/cpu/n1", {})
+    if (path := raw / "memory.json").is_file():
+        runs = []
+        for item in json.loads(path.read_text()):
+            cell = {"suite": "memory", "ep": item["ep"], "n": item["n"], "load": f"w{item['count']}",
+                    "variant": item["variant"], "pair": item["pair"]}
+            runs.append((cell, item["total"]))
+        report["memory"] = compare(runs)
+    for path in sorted(raw.glob("imports-*/importtime.log")):
+        modules = {}
+        for line in path.read_text().splitlines():
+            parts = line.removeprefix("import time:").split("|", 2)
+            if len(parts) == 3 and all(number.strip().isdigit() for number in parts[:2]):
+                modules[parts[2].strip()] = {"self": int(parts[0]), "cumulative": int(parts[1])}
+        report.setdefault("importtime_us", {})[path.parent.name.removeprefix("imports-")] = modules
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("raw", type=Path)
     args = parser.parse_args()
-    big_cores = set(json.loads((args.raw / "machine.json").read_text())["big_cores"])
+    paths = sorted(args.raw.glob("*/result.json"))
+    big_cores = set(json.loads((args.raw / "machine.json").read_text())["big_cores"]) if paths else set()
     runs, sustained, failed = [], {}, []
-    for path in sorted(args.raw.glob("*/result.json")):
+    for path in paths:
         result = json.loads(path.read_text())
         if result["status"] != "complete":
             failed.append(path.parent.name)
@@ -231,7 +275,7 @@ def main():
             sustained[f"{cell['ep']}/{cell['language']}"] = drift(result, gpu)
     print(json.dumps({"processes": [{"cell": cell, **row} for cell, row in runs], "failed": failed,
                       "paired_rust_minus_python": paired(runs), "comparisons": compare(runs), "ablation": ablation(runs),
-                      "sustained_drift": sustained}, ensure_ascii=False, indent=1))
+                      "sustained_drift": sustained, **diagnostics(args.raw)}, ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":

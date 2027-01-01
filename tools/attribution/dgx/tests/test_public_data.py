@@ -60,3 +60,6 @@ class PublicDataTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     public_data.main()
             self.assertEqual(output.read_bytes(), b"original")
+
+    def test_diagnostic_files_are_public(self):
+        self.assertTrue({"memory.json", "png.json", "importtime.log"} <= public_data.PUBLIC_FILES)
