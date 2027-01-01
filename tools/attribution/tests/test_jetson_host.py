@@ -137,5 +137,94 @@ class JetsonHostTest(unittest.TestCase):
         self.assertIn("timestamp_utc", reading)
 
 
+
+class JetsonA6Test(unittest.TestCase):
+    def test_context_engine_evidence_reads_the_real_jetson_engine(self):
+        from tools.attribution import round2_a6
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            engine = root / "cache/engines/n1/TensorrtExecutionProvider_x_sm87.engine"
+            engine.parent.mkdir(parents=True)
+            engine.write_bytes(b"engine")
+            desktop_engine = root / "contexts/engines/seggpt_n1_x.engine"
+            desktop_engine.parent.mkdir(parents=True)
+            desktop_engine.write_bytes(b"engine")
+            with jetson(), patch.object(jetson_host, "WORKSPACE", root):
+                self.assertEqual(round2_a6.context_engines(root / "contexts"), [engine])
+            self.assertEqual(round2_a6.context_engines(root / "contexts"), [desktop_engine])
+
+
+
+class JetsonM4Test(unittest.TestCase):
+    def test_cpu_cells_drop_only_the_gpu_device_and_keep_isolation(self):
+        from tools.attribution import round2_m4
+
+        root = Path("/work")
+        with jetson():
+            for language in ("python", "rust"):
+                args = round2_m4.command(desktop.Run(language, "cpu", 1, 0), root, root, root,
+                                         root / "seggpt_rs", 4)
+                self.assertNotIn("nvidia.com/gpu=all", args)
+                self.assertNotIn("--device", args)
+                self.assertEqual(args[args.index("--network") + 1], "none")
+                self.assertIn(jetson_host.IMAGE, args)
+
+
+class JetsonHttpTest(unittest.TestCase):
+    def test_python_service_and_driver_use_the_shared_image_without_desktop_runtime(self):
+        from tools.attribution import round2_m6
+
+        step = round2_m6.Run("python", "cuda", 1, 1, 1)
+        with jetson():
+            service = round2_m6.service(step, Path("/work/seggpt_n1.onnx"), "0-9")
+            driver = round2_m6.driver(step, Path("/work/body"), "10,11", [])
+        for args in (service, driver):
+            self.assertIn(jetson_host.IMAGE, args)
+            self.assertNotIn(round2_m6.PYTHON_IMAGE, args)
+            self.assertNotIn("--runtime", args)
+        self.assertIn("nvidia.com/gpu=all", service)
+        self.assertNotIn("nvidia.com/gpu=all", driver)
+        self.assertEqual(driver[driver.index("--network") + 1], f"container:{step.name}")
+        with jetson():
+            context = round2_m6.service(round2_m6.Run("python", "tensorrt-context", 1, 1, 1),
+                                        Path("/work/contexts/seggpt_n1.onnx"), "0-9")
+        self.assertIn(f"{jetson_host.WORKSPACE}/cache:/ws/cache:ro", context)
+
+    def test_rust_tensorrt_service_mounts_jetson_http_binary_context_and_engine(self):
+        from tools.attribution import round2_m6
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            engine = root / "cache/engines/n2/x_sm87.engine"
+            engine.parent.mkdir(parents=True)
+            engine.write_bytes(b"engine")
+            models = root / "cache/models"
+            models.mkdir(parents=True)
+            (models / "context_n2.onnx").write_bytes(b"context")
+            (models / "engine_n2.engine").symlink_to("../engines/n2/x_sm87.engine")
+            step = round2_m6.Run("rust", "tensorrt-context", 2, 4, 1)
+            with jetson(), patch.object(jetson_host, "WORKSPACE", root):
+                args = round2_m6.service(step, root / "contexts/seggpt_n2.onnx", "0-9")
+        self.assertIn(f"{root}/cache/target-round2/release/seggpt-http:/usr/local/bin/seggpt-http:ro", args)
+        self.assertIn(f"{models}/context_n2.onnx:/models/instance_n2_ctx.onnx:ro", args)
+        self.assertIn(f"{engine}:/models/engine_n2.engine:ro", args)
+        self.assertIn(jetson_host.IMAGE, args)
+        self.assertEqual(args[-4:], ["--tensorrt-context", "/models", "instance", "2"])
+
+    def test_gpu_points_combine_tegrastats_temperature_and_devfreq(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "host-tegrastats.tsv").write_text(
+                "100.0\tRAM 1/2MB GR3D_FREQ 99% cpu@62C gpu@61.5C tj@63C\n"
+                "101.0\tRAM 1/2MB GR3D_FREQ 99% gpu@62C\n")
+            (root / "host-gpufreq.tsv").write_text("100.2\t1300500000\n100.7\terror x\n")
+            points = list(jetson_host.gpu_points(root))
+        self.assertEqual([point["unix"] for point in points], [100.0, 100.2, 101.0])
+        self.assertEqual(points[0]["temperature_c"], 61.5)
+        self.assertIsNone(points[0]["sm_mhz"])
+        self.assertEqual(points[1]["sm_mhz"], 1300.5)
+        self.assertIsNone(points[1]["temperature_c"])
+
 if __name__ == "__main__":
     unittest.main()

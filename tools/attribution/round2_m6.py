@@ -10,7 +10,7 @@ from statistics import median
 from threading import Event, Thread
 from time import monotonic, sleep, time
 
-from tools.attribution import desktop, desktop_report, round2_http_load
+from tools.attribution import desktop, desktop_report, jetson_host, round2_http_load
 
 PYTHON_IMAGE = "seggpt-i31-desktop:python"
 RUST_IMAGE = "seggpt-local-i31:rust"
@@ -47,6 +47,8 @@ def service(step, model, cpus):
     args[args.index("--label") + 1] = "seggpt.local=i31"
     args[2:2] = ["--cpuset-cpus", cpus, "-e", "SEGGPT_MEMORY_EXPERIMENT=trim"]
     models = "/models"
+    if desktop.HOST == "jetson":
+        return args + jetson_service(step, model, models)
     if step.language == "python":
         args += ["-v", f"{desktop.ROOT}:/round2:ro", "-e", "PYTHONPATH=/round2:/opt/python",
                  "-v", f"{model.parent}:{models}:ro", "--entrypoint", "nice", PYTHON_IMAGE,
@@ -63,7 +65,36 @@ def service(step, model, cpus):
     return args
 
 
+def jetson_service(step, model, models):
+    """Jetson 單一映像；Rust 掛 jetson feature 建置的 seggpt-http，EPContext 以實體檔掛載。"""
+    if step.language == "python":
+        # contexts 目錄的 EPContext 與 engine 是指向 /ws/cache 的絕對 symlink。
+        cache = (["-v", f"{jetson_host.WORKSPACE}/cache:/ws/cache:ro"]
+                 if step.ep == "tensorrt-context" else [])
+        return cache + ["-v", f"{desktop.ROOT}:/round2:ro", "-e", "PYTHONPATH=/round2",
+                "-v", f"{model.parent}:{models}:ro", "--entrypoint", "nice", jetson_host.IMAGE,
+                "-n", "10", "python3", "-m", "tools.attribution.round2_http_service",
+                "--models", models, "--n", str(step.n), "--ep", step.ep]
+    args = ["-v", f"{jetson_host.rust_binary('seggpt-http')}:/usr/local/bin/seggpt-http:ro"]
+    if step.ep == "tensorrt-context":
+        context, engine = jetson_host.context_files(step.n)
+        args += ["-v", f"{context}:{models}/instance_n{step.n}_ctx.onnx:ro",
+                 "-v", f"{engine}:{models}/engine_n{step.n}.engine:ro"]
+    else:
+        args += ["-v", f"{model}:{models}/instance_n{step.n}.onnx:ro"]
+    args += ["--entrypoint", "nice", jetson_host.IMAGE, "-n", "10", "seggpt-http"]
+    args += ["--tensorrt-context"] if step.ep == "tensorrt-context" else ["--ep", "cuda"]
+    return args + [models, "instance", str(step.n)]
+
+
 def driver(step, body_path, cpus, flags):
+    if desktop.HOST == "jetson":
+        return ["docker", "run", "--rm", "--name", step.name + "-driver",
+                "--label", "seggpt.local=i31", "--network", f"container:{step.name}",
+                "--cpuset-cpus", cpus, "-v", f"{desktop.ROOT}:/round2:ro",
+                "-v", f"{body_path}:/body:ro", "-e", "PYTHONPATH=/round2",
+                "--entrypoint", "nice", jetson_host.IMAGE, "-n", "10", "python3", "-m",
+                "tools.attribution.round2_http_load", "--body", "/body", *flags]
     return ["docker", "run", "--rm", "--runtime", "runc", "--name", step.name + "-driver",
             "--label", "seggpt.local=i31", "--network", f"container:{step.name}",
             "--cpuset-cpus", cpus, "-v", f"{desktop.ROOT}:/round2:ro",
@@ -170,12 +201,15 @@ def load_service(step, model, body, target, rate, duration):
             result.update(rate=rate, service_cpus=service_cpus, driver_cpus=driver_cpus, rss=rss)
             loaded_duration = result["duration_seconds"]
             start = result["started_unix"]
-            result["gpu_minutes"] = gpu_minutes(gpu_points(target / "gpu-samples.csv"), start, loaded_duration)
+            points = (jetson_host.gpu_points(target) if desktop.HOST == "jetson"
+                      else gpu_points(target / "gpu-samples.csv"))
+            result["gpu_minutes"] = gpu_minutes(points, start, loaded_duration)
             successes = sum(row["status"] == 200 for row in result["samples"])
             result["inference_window"] = {
                 "start_unix_seconds": start, "end_unix_seconds": start + loaded_duration,
                 "gpu_timestamp_offset_minutes": 0, "inferences": successes,
-                "gpu_sample_period_seconds": desktop.GPU_SAMPLE_PERIOD_MS / 1000,
+                "gpu_sample_period_seconds": (jetson_host.PERIOD if desktop.HOST == "jetson"
+                                              else desktop.GPU_SAMPLE_PERIOD_MS / 1000),
             }
             desktop.write_json(result_path, result)
         finally:

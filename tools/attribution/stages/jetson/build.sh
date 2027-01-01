@@ -14,5 +14,5 @@ docker run --rm --label seggpt.local=i46 --network host --cpus 6 \
     -v "$ws:/ws" -v "$repo:/src:ro" -w /src/rust/seggpt_rs \
     -e CARGO_HOME=/ws/cache/cargo -e CARGO_TARGET_DIR=/ws/cache/target-round2 \
     "${SEGGPT_JETSON_IMAGE:-seggpt-jetson7:i46}" \
-    nice -n 10 cargo build --locked --release --no-default-features --features jetson --bin seggpt_rs
+    nice -n 10 cargo build --locked --release --no-default-features --features jetson --bin seggpt_rs --bin seggpt-http
 git -C "$repo" rev-parse HEAD > "$ws/cache/target-round2/release/seggpt_rs.source"

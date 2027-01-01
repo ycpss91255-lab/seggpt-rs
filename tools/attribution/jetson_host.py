@@ -117,3 +117,29 @@ def gpu_start_temperature():
         except OSError:
             continue
     raise RuntimeError("找不到 gpu-thermal 溫度區")
+
+
+def rust_binary(name):
+    """round-2 以 stages/jetson/build.sh 建置的 jetson feature binary。"""
+    return WORKSPACE / "cache/target-round2/release" / name
+
+
+def context_files(n):
+    """EPContext 模型與它引用的 engine 實體檔，供不經 /ws/cache 的單檔掛載。"""
+    models = WORKSPACE / "cache/models"
+    return models / f"context_n{n}.onnx", (models / f"engine_n{n}.engine").resolve()
+
+
+def gpu_points(destination):
+    """主機 tegrastats 的 GPU 溫度與 devfreq 頻率，依時間排序；缺值為 None。"""
+    points = []
+    for line in (destination / "host-tegrastats.tsv").read_text().splitlines():
+        stamp, _, reading = line.partition("\t")
+        match = re.search(r"\bgpu@(-?\d+(?:\.\d+)?)C", reading)
+        points.append({"unix": float(stamp), "temperature_c": float(match[1]) if match else None,
+                       "sm_mhz": None})
+    for line in (destination / "host-gpufreq.tsv").read_text().splitlines():
+        stamp, _, value = line.partition("\t")
+        if value.isdigit():  # 讀取失敗的列保留在原始檔，不當成樣本
+            points.append({"unix": float(stamp), "temperature_c": None, "sm_mhz": int(value) / 1e6})
+    return sorted(points, key=lambda point: point["unix"])

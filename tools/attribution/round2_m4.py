@@ -17,7 +17,9 @@ def plan():
 def command(step, data, models, output, binary, threads):
     args = desktop.command(step, data, models, models, output,
                            nice=True, timed=True, rust_binary=binary)
-    args[args.index("--device"):args.index("--device") + 4] = []
+    # 桌機去掉 /dev/dxg 與 WSL 掛載；Jetson 只去掉 CDI GPU。
+    device = args.index("--device")
+    args[device:device + (2 if desktop.HOST == "jetson" else 4)] = []
     args[2:2] = ["--label", "seggpt.local=i31"]
     if step.language == "python":
         args.extend(["--threads", str(threads)])

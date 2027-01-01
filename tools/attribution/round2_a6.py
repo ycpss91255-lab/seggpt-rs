@@ -101,6 +101,13 @@ def command(language, phase, data, models, contexts, destination, rust_binary, c
     return args
 
 
+def context_engines(contexts):
+    # Jetson 的 EPContext 連到 /ws/cache 的 engine；主機端直接看實體檔案的 atime。
+    if desktop.HOST == "jetson":
+        return sorted((desktop.jetson_host.WORKSPACE / "cache/engines/n1").glob("*.engine"))
+    return sorted((contexts / "engines").glob("seggpt_n1_*.engine"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "models", "contexts", "output", "rust-binary"):
@@ -126,7 +133,7 @@ def main():
             if phase == "cache-reuse" and not before:
                 raise RuntimeError(f"{language}: no seed engine available for cache reuse")
             log_path = target / "container.log"
-            paths = (list((args.contexts / "engines").glob("seggpt_n1_*.engine"))
+            paths = (context_engines(args.contexts)
                      if phase == "context" else [cache / path for path in before])
             with engine_reads(paths) as reads, log_path.open("w") as log:
                 desktop.run_container(command(language, phase, args.data, args.models, args.contexts,

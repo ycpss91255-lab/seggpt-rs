@@ -1,5 +1,6 @@
 # Jetson（JetPack 7）round-2 共用設定，由同目錄各 stage source。
 # 佈局依 #46：<workspace>/{data,output/onnx,cache/{models,engines,contexts,target}}。
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 ws=${SEGGPT_JETSON_WORKSPACE:-$HOME/seggpt_rust_ws}
 export SEGGPT_ATTRIBUTION_HOST=jetson SEGGPT_JETSON_WORKSPACE=$ws
 data=$ws/data
