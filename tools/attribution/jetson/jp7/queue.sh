@@ -18,14 +18,11 @@ locked() {  # locked MINUTES TASK COMMAND...
 all="cuda:1 cuda:2 cuda:4 cuda:8 tensorrt:1 tensorrt:2 tensorrt:4 tensorrt:8"
 ends="cuda:1 cuda:8 tensorrt:1 tensorrt:8"
 
-[ -f "$v2/build.done" ] || { "$repo/tools/attribution/stages/jetson/build.sh" > "$v2/build.log" 2>&1 && touch "$v2/build.done"; }
-log "build exit=$([ -f "$v2/build.done" ] && echo 0 || echo 1)"
-[ -f "$v2/build.done" ] || exit 1
-if ! python3 "$here/smoke_status.py" "$v2/smoke/runner.log"; then
-  rm -rf "$v2/smoke"
-  "$here/smoke.sh" "$v2/smoke" || { log "smoke failed"; exit 1; }
-fi
-log "smoke done"
+queue_state() {
+  (cd "$repo" && python3 -m tools.attribution.jetson.jp7.queue_state "$@")
+}
+queue_state prepare "$ws" "$v2" || { log "build or smoke failed"; exit 1; }
+log "build and smoke ready $(cat "$v2/build.done")"
 
 # TensorRT N=8：同一 level 3，只改 workspace 上限（2／8／16 GiB、不設上限）；保留完整 verbose log。
 for w in 2 8 16 0; do
