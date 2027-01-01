@@ -96,8 +96,9 @@ def plan(suite):
                 for cell in alternating(index, suite=suite, ep=ep, n=1, mode=suite, variant="")]
     if suite == "audit":
         # N=1／4／8 分別涵蓋各組 CUDA 選項的門檻。
-        return [cell for index, ep in enumerate(PROVIDERS, 1) for n in (1, 4, 8)
-                for cell in alternating(index, suite=suite, ep=ep, n=n, mode="cold", variant="")]
+        cells = [cell for index, ep in enumerate(PROVIDERS, 1) for n in (1, 4, 8)
+                 for cell in alternating(index, suite=suite, ep=ep, n=n, mode="cold", variant="")]
+        return cells + [c._replace(variant="shared") for c in cells if c.language == "python" and c.n in (1, 8)]
     if suite == "matrix":
         return controlled(suite, "warm", PROVIDERS, COUNTS, 5, lambda pair: (
             "baseline", "optimized", "rust", *(("pre", "post") if pair <= 3 else ())))
@@ -118,6 +119,8 @@ def plan(suite):
 
 def environment(cell):
     result = dict(N8_ARENA) if cell.n == 8 and cell.ep != "cpu" else {}
+    if cell.suite == "audit" and cell.variant == "shared":
+        return {**result, "I48_CORE": "shared"}
     if cell.suite == "faults":
         result["I48_FAULTS"] = "1"
     if cell.variant == "mmap" or cell.variant.startswith("allocator"):

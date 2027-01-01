@@ -100,3 +100,14 @@ class ProtocolTest(unittest.TestCase):
             self.assertTrue(all(protocol.pinned(c) for c in protocol.plan(suite)))
         for suite in ("timing", "ablation", "faults", "sustain", "audit", "cpu"):
             self.assertFalse(any(protocol.pinned(c) for c in protocol.plan(suite)))
+
+    def test_shared_audit_changes_only_the_core(self):
+        cells = protocol.plan("audit")
+        shared = [c for c in cells if c.variant == "shared"]
+        self.assertEqual(len(shared), 6)
+        self.assertEqual({(c.ep, c.n) for c in shared}, {(ep, n) for ep in protocol.PROVIDERS for n in (1, 8)})
+        for cell in shared:
+            original = cell._replace(variant="")
+            self.assertIn(original, cells)
+            self.assertEqual(cell.language, "python")
+            self.assertEqual(protocol.environment(cell), {**protocol.environment(original), "I48_CORE": "shared"})

@@ -74,7 +74,7 @@ def library_cache(paths):
 
 def audited_libraries(destination, cell):
     """取用同一 EP 與語言在稽核時載入的函式庫清單。"""
-    for path in destination.parent.glob(f"audit-{cell.ep}-n1-*-{cell.language}/result.json"):
+    for path in destination.parent.glob(f"audit-{cell.ep}-n1-cold-p*-{cell.language}/result.json"):
         return [Path(name) for name in json.loads(path.read_text()).get("shared_objects", ())]
     return []
 

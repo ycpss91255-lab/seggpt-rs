@@ -56,3 +56,11 @@ class RunnerTest(unittest.TestCase):
             resident, total = runner.residency(path)
             self.assertEqual(total, 3)
             self.assertEqual(resident, 3)
+
+    def test_startup_cache_does_not_use_the_shared_core_audit(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "audit-cuda-n1-cold-shared-p1-python"
+            path.mkdir()
+            (path / "result.json").write_text('{"shared_objects": ["shared.so"]}')
+            cell = protocol.plan("startup")[0]
+            self.assertEqual(runner.audited_libraries(Path(root) / cell.name, cell), [])

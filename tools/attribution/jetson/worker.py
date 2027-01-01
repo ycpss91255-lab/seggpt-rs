@@ -146,7 +146,7 @@ def open_shared_core(ep, n, model):
     from tools.attribution.dgx import capi
 
     session = capi.Session(model, providers(ep, n))
-    return session, session.run, {"core": "libonnxruntime"}, lambda: None
+    return session, session.run, session.audit, session.finish
 
 
 def main(prepare=lambda common: None):

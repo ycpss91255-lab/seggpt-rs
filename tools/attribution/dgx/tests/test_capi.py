@@ -45,3 +45,30 @@ class CapiTest(unittest.TestCase):
         self.assertEqual(released, [1])
         del view
         self.assertEqual(released, [1, 2])
+
+    def test_shared_audit_reads_effective_options_and_marks_missing_data(self):
+        from unittest.mock import patch
+        from tools.attribution.jetson import worker
+
+        text = ctypes.create_string_buffer(b"use_tf32=1;extra=a=b;empty=;")
+        freed = []
+
+        def call(name, *args):
+            if name == "GetCUDAProviderOptionsAsString":
+                args[-1]._obj.value = ctypes.addressof(text)
+            if name == "GetTensorRTProviderOptionsAsString":
+                raise RuntimeError("無法讀取")
+            if name == "AllocatorFree":
+                freed.append(args[-1].value)
+
+        table = (ctypes.c_void_p * 300)()
+        with patch.dict("os.environ", I48_AUDIT="1", ORT_DYLIB_PATH="unused"), \
+                patch("ctypes.CDLL"), patch("ctypes.CFUNCTYPE", return_value=lambda _: lambda _: ctypes.addressof(table)), \
+                patch.object(capi.Session, "call", side_effect=call), \
+                patch.object(capi.Session, "function", return_value=lambda: b"build"):
+            _, _, audit, _ = worker.open_shared_core("tensorrt", 1, "model")
+        self.assertEqual(audit.get("build_info"), "build")
+        options = audit["provider_options"]
+        self.assertEqual(options["CUDAExecutionProvider"], {"use_tf32": "1", "extra": "a=b", "empty": ""})
+        self.assertIn("unavailable", options["TensorrtExecutionProvider"])
+        self.assertEqual(freed, [ctypes.addressof(text)])
