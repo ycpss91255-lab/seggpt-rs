@@ -56,6 +56,15 @@ class PublicDataTest(unittest.TestCase):
         files = self.packed(**{"outputs.json": "{}", "trt10.json": "[]"})
         self.assertEqual(list(files), ["raw/build-n1-r1-trt10/outputs.json"])
 
+    def test_image_evidence_is_published_with_package_versions_intact(self):
+        version = ".".join(("10", "16", "1", "11")) + "-1+cuda13.2"
+        files = self.packed(**{"images.json": json.dumps({"trt10": version}),
+                               "packages-trt10.txt": f"libnvinfer10 {version}\n"})
+        self.assertEqual(sorted(files), ["raw/build-n1-r1-trt10/images.json",
+                                         "raw/build-n1-r1-trt10/packages-trt10.txt"])
+        for text in files.values():
+            self.assertIn(version, text)
+
 
 if __name__ == "__main__":
     unittest.main()
