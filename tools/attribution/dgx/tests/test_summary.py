@@ -196,3 +196,16 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(report["startup_ms"]["isolated"]["median"], 2)
         self.assertEqual(report["importtime_us"]["lean"]["numpy"]["self"], 7)
         self.assertEqual(report["memory"]["memory/cuda/n1/w2"]["rust-baseline"]["pss_kib"]["candidate_median"], 12)
+
+    def test_http_cores_compares_placement_and_services_within_each_load(self):
+        runs = [({"suite": "http-cores", "ep": "tensorrt", "n": 1, "load": load, "pair": 1,
+                  "variant": variant}, {"p50": value * scale})
+                for load, scale in (("w2-closed", 1), ("w2-open", 2))
+                for variant, value in (("split-mixed", 20), ("split-big", 15), ("rust-mixed", 12), ("rust-big", 10))]
+        report = summary.compare(runs)
+        for load, scale in (("w2-closed", 1), ("w2-open", 2)):
+            key = f"http-cores/tensorrt/n1/{load}"
+            self.assertIn(key, report)
+            self.assertEqual({name: row["p50"]["difference"]["mean"] for name, row in report[key].items()},
+                             {"split-big-split-mixed": -5 * scale, "rust-big-rust-mixed": -2 * scale,
+                              "rust-big-split-big": -5 * scale, "rust-mixed-split-mixed": -8 * scale})

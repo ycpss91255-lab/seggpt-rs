@@ -26,6 +26,8 @@ COMPARISONS = {
     "http-workers": VERSIONS,
     "memory": VERSIONS,
     "http-parser": (("split", "optimized"), ("rust", "split"), ("rust", "optimized")),
+    "http-cores": (("split-big", "split-mixed"), ("rust-big", "rust-mixed"),
+                   ("rust-big", "split-big"), ("rust-mixed", "split-mixed")),
     "core": (("shared", "optimized"), ("rust-optimized", "shared"), ("rust-optimized", "optimized"),
              ("rust", "shared"), ("rust", "optimized")),
     "startup": (("rust", "baseline"), ("pyc", "baseline"), ("tensors-nocv2", "tensors"),

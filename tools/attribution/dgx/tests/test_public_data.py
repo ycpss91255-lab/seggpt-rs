@@ -63,3 +63,14 @@ class PublicDataTest(unittest.TestCase):
 
     def test_diagnostic_files_are_public(self):
         self.assertTrue({"memory.json", "png.json", "importtime.log"} <= public_data.PUBLIC_FILES)
+
+    def test_http_verification_report_is_archived_without_response_files(self):
+        with TemporaryDirectory() as root:
+            (Path(root) / "http-verify.json").write_text('[{"different_pixels":0}]')
+            (Path(root) / "response.json").write_text('{"mask":[true,false]}')
+            output = io.BytesIO()
+            public_data.archive(Path(root), output, [])
+            output.seek(0)
+            with tarfile.open(fileobj=output) as data:
+                self.assertEqual(data.getnames(), ["raw/http-verify.json"])
+                self.assertEqual(data.extractfile("raw/http-verify.json").read(), b'[{"different_pixels":0}]')

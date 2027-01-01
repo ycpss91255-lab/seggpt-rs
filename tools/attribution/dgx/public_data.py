@@ -11,7 +11,8 @@ from tools.attribution.jetson.public_data import sanitize
 
 
 PUBLIC_FILES = {"result.json", "gpu.jsonl", "system.jsonl", "stderr.log", "machine.json",
-                "http-rates.json", "summary.json", "audit.json", "startup.json", "png.json", "memory.json", "importtime.log"}
+                "http-rates.json", "http-verify.json", "summary.json", "audit.json", "startup.json",
+                "png.json", "memory.json", "importtime.log"}
 
 
 def archive(raw, output, private, prefix="raw"):
