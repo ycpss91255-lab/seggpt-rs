@@ -15,6 +15,7 @@ from uuid import uuid4
 from threading import Event, Thread
 from time import monotonic, sleep, time
 
+from tools.attribution import jetson_host
 from tools.attribution.cpu_usage import Counters
 from tools.attribution.sampling import latency, load_summary
 from tools.deploy_quant.measure import inference_window, measure
@@ -55,6 +56,8 @@ def plan():
 
 
 def container(name):
+    if HOST == "jetson":
+        return jetson_host.container(name)
     return [
         "docker", "run", "--rm", "--runtime", "runc", "--name", name,
         "--device", "/dev/dxg", "-v", "/usr/lib/wsl:/usr/lib/wsl:ro",
@@ -62,7 +65,53 @@ def container(name):
     ]
 
 
+def program(step, model_dir):
+    if step.language == "python":
+        args = ["--models", model_dir, "--ep", step.ep, "--sweep", str(step.n)]
+        if step.round:
+            return args + ["--measure-case", f"sweep-n{step.n}"]
+    else:
+        args = ["--model-dir", model_dir, "--ep", step.ep, "--sweep", "--n", str(step.n)]
+        if step.round:
+            return args + ["--measure", "--output", "/output"]
+    return args + ["--warmup", "5", "--samples", "100", "--output", "/output"]
+
+
+def jetson_command(step, data, models, contexts, output, *, nice, timed, rust_binary):
+    args = jetson_host.container(step.name)
+    args.extend(["-v", f"{data}:/ws/data:ro", "-v", f"{output}:/output",
+                 "-e", "SEGGPT_WORKSPACE=/ws", "-e", "SEGGPT_OUTPUT=/output"])
+    model_dir = "/models"
+    if step.ep == "tensorrt-context":
+        model_dir = "/contexts"
+        args.extend(["-v", f"{contexts}:/contexts:ro", "-w", model_dir, "-e", "NVIDIA_TF32_OVERRIDE=0"])
+    else:
+        args.extend(["-v", f"{models}:/models:ro"])
+    if step.round:
+        args.append("-i")
+    if timed:
+        args.extend(["-e", "SEGGPT_I31_TIMED=1"])
+    if step.language == "python":
+        args.extend(["-v", f"{ROOT}:/app:ro", "-e", "PYTHONPATH=/app"])
+        executable = ["python3", "-m", "tools.attribution.inference"]
+    else:
+        if rust_binary is None:
+            raise ValueError("Jetson 須提供以 jetson feature 建置的 Rust binary")
+        args.extend(["-v", f"{rust_binary}:/usr/local/bin/seggpt_rs:ro"])
+        executable = ["seggpt_rs"]
+    args.extend(["--entrypoint", "env", jetson_host.IMAGE])
+    # 映像以 NVIDIA_TF32_OVERRIDE=0 全域關閉 TF32（同 #35）；只有 TF32 格解除。
+    if step.ep == "cuda-tf32":
+        args.extend(["-u", "NVIDIA_TF32_OVERRIDE"])
+    if nice:
+        args.extend(["nice", "-n", "10"])
+    return args + executable + program(step, model_dir)
+
+
 def command(step, data, models, contexts, output, *, nice=False, timed=False, rust_binary=None):
+    if HOST == "jetson":
+        return jetson_command(step, data, models, contexts, output, nice=nice, timed=timed,
+                              rust_binary=rust_binary)
     args = container(step.name)
     args.extend(["-v", f"{data}:/ws/data:ro", "-v", f"{output}:/output",
                  "-e", "SEGGPT_WORKSPACE=/ws", "-e", "SEGGPT_OUTPUT=/output"])
@@ -88,17 +137,11 @@ def command(step, data, models, contexts, output, *, nice=False, timed=False, ru
         args.extend(["-e", "PYTHONPATH=/app:/opt/python", "seggpt-i31-desktop:python"])
         if nice:
             args.extend(["-n", "10", "python3", "-m", "tools.attribution.inference"])
-        args.extend(["--models", model_dir, "--ep", step.ep, "--sweep", str(step.n)])
-        if step.round:
-            return args + ["--measure-case", f"sweep-n{step.n}"]
     else:
         args.append("seggpt-i31-desktop:cli")
         if nice:
             args.extend(["-n", "10", "seggpt_rs"])
-        args.extend(["--model-dir", model_dir, "--ep", step.ep, "--sweep", "--n", str(step.n)])
-        if step.round:
-            return args + ["--measure", "--output", "/output"]
-    return args + ["--warmup", "5", "--samples", "100", "--output", "/output"]
+    return args + program(step, model_dir)
 
 
 def prebuild_command(n, models, contexts, output):
@@ -126,6 +169,8 @@ def host_memory_kib():
     return available_kib(Path("/proc/meminfo").read_text())
 
 
+# 預設桌機；Jetson 共用實驗室機改用 jetson_host 的容器、閘門、鎖與遙測。
+HOST = os.environ.get("SEGGPT_ATTRIBUTION_HOST", "desktop")
 TAIPEI = ZoneInfo("Asia/Taipei")
 HOLIDAYS = frozenset({date(2027, 1, 1)})
 FIRST_DAY = date(2026, 12, 30)
@@ -140,6 +185,8 @@ def next_start(now, seconds, holidays=HOLIDAYS):
     """回傳最早候選時間。未核對的日曆不開格。"""
     if now.utcoffset() is None or not 0 < seconds < 19 * 3600:
         raise ValueError("須提供含時區時間與可在單一時段完成的秒數")
+    if HOST == "jetson":
+        return now
     now = now.astimezone(TAIPEI)
     day = max(now.date(), FIRST_DAY)
     while day <= LAST_DAY:
@@ -162,6 +209,8 @@ def check_start(seconds):
 
 
 def overrun(started, now, remaining=0):
+    if HOST == "jetson":
+        return False
     close = started.replace(hour=22, minute=0, second=0, microsecond=0)
     limit = close + timedelta(minutes=5)
     return now >= limit or (now >= close and now + timedelta(seconds=remaining) > limit)
@@ -249,6 +298,13 @@ def archive_cell(paths, reason):
 
 
 def qualify(seconds, start_gib):
+    if HOST == "jetson":
+        def give_up(_, began=monotonic()):
+            if monotonic() - began >= jetson_host.GATE_SECONDS:
+                raise WindowClosed("閘門逾時，釋放共用量測鎖")
+
+        wait_for_host(start_gib, max_load=2, quiet_seconds=60, check=give_up)
+        return
     check_start(seconds)
     wait_for_host(start_gib, max_load=2, quiet_seconds=60,
                   check=lambda elapsed: check_start(seconds - min(elapsed, 60)))
@@ -281,14 +337,22 @@ def admission(seconds, start_gib):
                 try:
                     qualify(seconds, start_gib)
                 except WindowClosed:
-                    continue
-                started = clock()
-                print(f"開格 {started.isoformat()} 預算 {seconds}s（含安靜窗）", flush=True)
-                try:
-                    yield
-                finally:
-                    print(f"離格 {clock().isoformat()}", flush=True)
-                return
+                    gated = True
+                else:
+                    gated = False
+                if not gated:
+                    started = clock()
+                    print(f"開格 {started.isoformat()} 預算 {seconds}s（含安靜窗）", flush=True)
+                    try:
+                        yield
+                    finally:
+                        print(f"離格 {clock().isoformat()}", flush=True)
+                    return
+        if acquired and gated:
+            if HOST != "jetson":
+                continue
+            sleep(jetson_host.REQUEUE_SECONDS)
+            continue
         sleep(5)
 
 
@@ -314,7 +378,9 @@ def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0, check=None):
         now = monotonic()
         quiet = (host_memory_kib() >= start_gib * GIB_KIB
                  and (max_load is None or os.getloadavg()[0] <= max_load))
-        if quiet:
+        if quiet and HOST == "jetson":
+            quiet = jetson_host.sample_gr3d() <= jetson_host.MAX_GR3D
+        elif quiet:
             try:
                 quiet = not subprocess.check_output(["docker", "ps", "-q"], text=True, timeout=15).strip()
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
@@ -333,7 +399,26 @@ def wait_for_host(start_gib, *, max_load=None, quiet_seconds=0, check=None):
 
 
 @contextmanager
+def jetson_lock(nonblocking):
+    with jetson_host.LOCK.open("a") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
+        except BlockingIOError:
+            yield False
+            return
+        jetson_host.write_owner(3600)
+        try:
+            yield True
+        finally:
+            jetson_host.clear_owner()
+
+
+@contextmanager
 def desktop_lock(*, nonblocking=False):
+    if HOST == "jetson":
+        with jetson_lock(nonblocking) as acquired:
+            yield acquired
+        return
     LOCK.parent.mkdir(exist_ok=True)
     inherited = os.environ.get("SEGGPT_I31_LOCK_FD")
     handle = nullcontext(int(inherited)) if inherited else LOCK.open("a")
@@ -440,6 +525,10 @@ def resume_destination(destination, *, require_window=False):
 
 @contextmanager
 def monitor_gpu(destination):
+    if HOST == "jetson":
+        with jetson_host.monitor_gpu(destination):
+            yield
+        return
     samples = destination / "gpu-samples.csv"
     command = [
         "/usr/lib/wsl/lib/nvidia-smi",
@@ -491,6 +580,8 @@ def measure_warm(command_line, log, *, count, timeout):
 
 
 def gpu_start_temperature():
+    if HOST == "jetson":
+        return jetson_host.gpu_start_temperature()
     output = subprocess.check_output([
         "/usr/lib/wsl/lib/nvidia-smi", "--query-gpu=timestamp,temperature.gpu",
         "--format=csv,noheader,nounits",
