@@ -21,7 +21,10 @@ ends="cuda:1 cuda:8 tensorrt:1 tensorrt:8"
 [ -f "$v2/build.done" ] || { "$repo/tools/attribution/stages/jetson/build.sh" > "$v2/build.log" 2>&1 && touch "$v2/build.done"; }
 log "build exit=$([ -f "$v2/build.done" ] && echo 0 || echo 1)"
 [ -f "$v2/build.done" ] || exit 1
-grep -q SMOKE_DONE "$v2/smoke/runner.log" 2>/dev/null || "$here/smoke.sh" "$v2/smoke"
+if ! grep -q SMOKE_DONE "$v2/smoke/runner.log" 2>/dev/null; then
+  rm -rf "$v2/smoke"
+  "$here/smoke.sh" "$v2/smoke" || { log "smoke failed"; exit 1; }
+fi
 log "smoke done"
 
 # TensorRT N=8：同一 level 3，只改 workspace 上限（2／8／16 GiB、不設上限）；保留完整 verbose log。

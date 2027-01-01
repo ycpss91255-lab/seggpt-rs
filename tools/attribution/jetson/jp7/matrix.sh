@@ -52,7 +52,7 @@ for group in ${SEGGPT_GROUPS:-cuda:1 cuda:8 tensorrt:1 tensorrt:8}; do
     >> "$out/host-clocks.tsv" 2>&1 < /dev/null & fp=$!
   docker run --rm --label seggpt.local=i46 -v "$ws:/ws" -v "$repo:/repo:ro" -w /repo \
     -v /run/utmp:/host/utmp:ro -e SEGGPT_HOST_USER="$(id -un)" \
-    --device nvidia.com/gpu=all --network none -e SEGGPT_TESTSET=/ws/data/testset \
+    --device nvidia.com/gpu=all --network none -e SEGGPT_WORKSPACE=/ws -e SEGGPT_TESTSET=/ws/data/testset \
     -e SEGGPT_N8_ARENA_BYTES=$((28 * 1024**3)) "${control[@]}" "$img" \
     python3 -m tools.attribution.jetson.runner "/ws/${out#"$ws"/}/raw" /ws/cache/models \
     "/ws/${rust#"$ws"/}" --ep "$ep" --n "$n" "$@" >> "$out/runner.log" 2>&1
