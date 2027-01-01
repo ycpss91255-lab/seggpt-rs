@@ -97,12 +97,14 @@ def paired(runs):
 
 
 def decompose(values, rewrite):
-    """依序套用固定 allocator 門檻與改寫，剩餘為兩套實作的差距。"""
+    """依序套用固定 allocator 門檻與改寫，另列預設 allocator 下只改寫的結果。"""
     combined = values[f"allocator-{rewrite}"]
     return {"allocator_ms": values["baseline"] - values["allocator"],
             "implementation_ms": values["allocator"] - combined,
             "remaining_ms": combined - values["rust"],
-            "total_ms": values["baseline"] - values["rust"]}
+            "total_ms": values["baseline"] - values["rust"],
+            "default_rewrite_ms": values["baseline"] - values[rewrite],
+            "default_remaining_ms": values[rewrite] - values["rust"]}
 
 
 def ablation(runs):
@@ -116,7 +118,8 @@ def ablation(runs):
         report[f"n{n}"] = {
             "p50_ms": {variant: [row[variant] for row in rounds] for variant in (rounds[0] if rounds else ())},
             "parts": {rewrite: {part: interval([decompose(row, rewrite)[part] for row in rounds])
-                                for part in ("allocator_ms", "implementation_ms", "remaining_ms", "total_ms")}
+                                for part in ("allocator_ms", "implementation_ms", "remaining_ms", "total_ms",
+                                             "default_rewrite_ms", "default_remaining_ms")}
                       for rewrite in ("preallocated", "blob")},
         }
     return report

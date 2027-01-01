@@ -56,7 +56,8 @@ class SummaryTest(unittest.TestCase):
         values = {"baseline": 10, "allocator": 8, "preallocated": 7, "blob": 6,
                   "allocator-preallocated": 5, "allocator-blob": 4, "rust": 3}
         self.assertEqual(summary.decompose(values, "blob"), {
-            "allocator_ms": 2, "implementation_ms": 4, "remaining_ms": 1, "total_ms": 7})
+            "allocator_ms": 2, "implementation_ms": 4, "remaining_ms": 1, "total_ms": 7,
+            "default_rewrite_ms": 4, "default_remaining_ms": 3})
 
     def test_sustained_drift_compares_the_first_and_last_windows(self):
         events = [{"event": "begin", "time": 0}]
