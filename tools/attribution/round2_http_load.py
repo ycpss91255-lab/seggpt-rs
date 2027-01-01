@@ -1,4 +1,4 @@
-"""Send fixed-rate arrivals independently of HTTP response times."""
+"""以固定到達率或固定併發數產生 HTTP 負載。"""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -40,14 +40,19 @@ def summarize(rows, duration):
 
 
 def run(url, body, *, rate, duration, parallel, timeout):
-    if not math.isfinite(rate) or rate <= 0 or min(duration, parallel, timeout) <= 0:
+    if ((rate is not None and (not math.isfinite(rate) or rate <= 0))
+            or not math.isfinite(timeout) or min(duration, parallel, timeout) <= 0):
         raise ValueError("rate, duration, parallelism and timeout must be positive")
-    payload = Request(url, data=body, headers={"Content-Type": CONTENT_TYPE})
     rows = []
     pending = set()
 
     def send(second):
+        payload = Request(url, data=body, headers={"Content-Type": CONTENT_TYPE})
         sent = monotonic()
+        if second is None:
+            second = sent - start
+            if second >= duration:
+                return None
         row = {"second": second, "dispatch_second": sent - start}
         try:
             with urlopen(payload, timeout=timeout) as response:
@@ -63,8 +68,18 @@ def run(url, body, *, rate, duration, parallel, timeout):
         row["latency_ms"] = 1000 * (finished - sent)
         return row
 
+    def lane():
+        samples = []
+        while (row := send(None)) is not None:
+            samples.append(row)
+        return samples
+
     with ThreadPoolExecutor(max_workers=parallel) as workers:
         start = monotonic()
+        if rate is None:
+            # 每個執行緒同時只有一筆請求，收到回應或錯誤後立即補送。
+            lanes = [workers.submit(lane) for _ in range(parallel)]
+            return sorted((row for future in lanes for row in future.result()), key=lambda row: row["second"])
         for index in range(math.ceil(rate * duration)):
             second = index / rate
             sleep(max(0, start + second - monotonic()))
@@ -84,7 +99,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8888/infer")
     parser.add_argument("--body", type=Path, required=True)
-    parser.add_argument("--rate", type=float, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--rate", type=float)
+    mode.add_argument("--fixed-concurrency", action="store_true")
     parser.add_argument("--duration", type=int, required=True)
     parser.add_argument("--parallel", type=int, required=True)
     parser.add_argument("--timeout", type=float, default=10)

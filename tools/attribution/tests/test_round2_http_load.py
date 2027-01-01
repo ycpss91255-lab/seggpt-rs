@@ -19,3 +19,36 @@ class LoadTest(unittest.TestCase):
         value = round2_http_load.multipart(b"target", [b"ref", b"ref"], [b"mask", b"mask"])
         self.assertEqual(value.count(b'name="refs"'), 2)
         self.assertTrue(value.endswith(b"--seggpt-i31--\r\n"))
+
+    def test_closed_loop_replenishes_after_errors_and_stops_at_deadline(self):
+        from unittest.mock import MagicMock, patch
+        from threading import Barrier, local
+        clock = local()
+        barrier = Barrier(2, timeout=3)
+
+        def request(payload, timeout):
+            barrier.wait()
+            clock.now = getattr(clock, "now", 0) + 0.5
+            if clock.now == 0.5:
+                raise TimeoutError()
+            response = MagicMock()
+            response.__enter__.return_value.status = 200
+            return response
+
+        with patch.object(round2_http_load, "monotonic", lambda: getattr(clock, "now", 0)), \
+                patch.object(round2_http_load, "urlopen", side_effect=request):
+            try:
+                rows = round2_http_load.run("http://test/infer", b"x", rate=None, duration=1,
+                                            parallel=2, timeout=1)
+            except TypeError as error:
+                self.fail(f"無固定併發模式 {error}")
+        self.assertEqual([r["second"] for r in rows], [0, 0, 0.5, 0.5])
+        self.assertEqual([r["status"] for r in rows], ["timeout", "timeout", 200, 200])
+        self.assertEqual([r["latency_ms"] for r in rows], [500] * 4)
+
+    def test_rate_mode_rejects_nonfinite_timeout_and_invalid_capacity(self):
+        from unittest.mock import patch
+        for parallel, timeout in ((1, float("nan")), (0, 1)):
+            with patch.object(round2_http_load, "urlopen"), self.assertRaises(ValueError):
+                round2_http_load.run("http://test/infer", b"x", rate=1, duration=1, parallel=parallel,
+                                     timeout=timeout)
