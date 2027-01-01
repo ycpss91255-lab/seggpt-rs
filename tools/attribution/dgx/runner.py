@@ -18,12 +18,39 @@ def model_path(cell, models):
     return models / (f"context_n{cell.n}.onnx" if cell.ep == "tensorrt" else f"seggpt_n{cell.n}.onnx")
 
 
-def command(cell, models, rust, cores=()):
-    entry = ([str(rust), "--i35-worker"] if cell.language == "rust"
-             else [sys.executable, "-m", "tools.attribution.dgx.worker"])
+def command(cell, models, rust, cores=(), *, importtime=False):
+    if cell.language == "rust":
+        entry = [str(rust), "--i35-worker"]
+    else:
+        entry = [sys.executable]
+        if importtime:
+            entry.extend(["-X", "importtime"])
+        if cell.variant in protocol.ISOLATED:
+            # -I 忽略 PYTHONPATH，-S 略過 site。只補回工作區與套件目錄。
+            paths = [str(Path(__file__).resolve().parents[3])]
+            paths.extend(p for p in os.getenv("PYTHONPATH", "").split(os.pathsep) if p and p not in paths)
+            paths.extend(p for p in sys.path if p.endswith(("site-packages", "dist-packages")))
+            entry.extend(["-I", "-S", "-c", f"import sys; sys.path.extend({paths!r}); "
+                          f"sys.dont_write_bytecode={sys.dont_write_bytecode!r}; "
+                          "from tools.attribution.dgx.worker import main; main()"])
+        else:
+            entry.extend(["-m", "tools.attribution.dgx.worker"])
     if protocol.pinned(cell):
         entry = ["taskset", "-c", ",".join(map(str, cores)), *entry]
     return [*entry, cell.ep, str(cell.n), cell.mode, str(model_path(cell, models))]
+
+
+def import_diagnostics(output, models, rust, cores):
+    for cell in protocol.plan("startup"):
+        if cell.language != "python" or cell.pair != 1 or cell.ep != "cuda":
+            continue
+        result = subprocess.run(command(cell, models, rust, cores, importtime=True),
+                                env={**os.environ, **protocol.environment(cell)}, check=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        directory = output / f"imports-{cell.variant}"
+        directory.mkdir(exist_ok=True)
+        (directory / "importtime.log").write_text("".join(
+            line for line in result.stderr.splitlines(True) if line.startswith("import time:")))
 
 
 def pending(destination):
@@ -136,9 +163,15 @@ def main():
     parser.add_argument("models", type=Path)
     parser.add_argument("rust", type=Path)
     parser.add_argument("suites", nargs="+", choices=protocol.SUITES)
+    parser.add_argument("--importtime", action="store_true", help="只收集啟動變體的匯入診斷")
     parser.add_argument("--only", help="只執行名稱包含此字串的格")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.importtime:
+        if args.suites != ["startup"]:
+            parser.error("--importtime 只適用於 startup")
+        import_diagnostics(args.output, args.models, args.rust, sorted(telemetry.big_cores()))
+        return
     (args.output / "machine.json").write_text(json.dumps({"big_cores": sorted(telemetry.big_cores())}) + "\n")
     failed = 0
     with telemetry.Sampler() as sampler:

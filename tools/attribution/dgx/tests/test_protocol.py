@@ -141,3 +141,13 @@ class ProtocolTest(unittest.TestCase):
         cell = protocol.plan("matrix")[0]._replace(variant="optimized")
         self.assertEqual(protocol.environment(cell._replace(variant="optimized-cv1")),
                          {**protocol.environment(cell), "I48_CV_THREADS": "1"})
+
+    def test_startup_controls_and_combined_lower_bounds(self):
+        cells = protocol.plan("startup")
+        self.assertEqual(len(cells), 200)
+        settings = {c.variant: protocol.environment(c) for c in cells}
+        self.assertEqual(settings["openblas1"], {"OPENBLAS_NUM_THREADS": "1"})
+        self.assertEqual(settings["isolated"], {})
+        self.assertEqual(settings["lazy"], {"I48_LAZY": "1"})
+        self.assertEqual(settings["lean"], {**settings["openblas1"], **settings["lazy"]})
+        self.assertEqual(settings["tensors-lean"], {**settings["lean"], **settings["tensors-nocv2"]})

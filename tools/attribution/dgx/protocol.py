@@ -19,12 +19,17 @@ N8_ARENA = {"I35_N8_ARENA_BYTES": str(24 * 1024**3)}
 PRE = {"I48_PREPROCESS": "preallocated"}
 POST = {"I48_POSTPROCESS": "fast"}
 TENSORS = {"I48_TENSORS": "/ws/cache/tensors"}
+BLAS = {"OPENBLAS_NUM_THREADS": "1"}
+LAZY = {"I48_LAZY": "1"}
+NO_CV = {**TENSORS, "I48_STUB_CV2": "1"}
+ISOLATED = ("isolated", "lean", "tensors-lean")
 # 每個對照相對於所屬基準只改一項設定。
 CONTROLS = {
     "pre": PRE, "post": POST, "optimized": {**PRE, **POST}, "shared": {**PRE, **POST, "I48_CORE": "shared"},
     "optimized-cv1": {**PRE, **POST, "I48_CV_THREADS": "1"},
     "pyc": {"PYTHONDONTWRITEBYTECODE": "", "PYTHONPYCACHEPREFIX": "/ws/cache/pyc"},
-    "tensors": TENSORS, "tensors-nocv2": {**TENSORS, "I48_STUB_CV2": "1"},
+    "tensors": TENSORS, "tensors-nocv2": NO_CV,
+    "openblas1": BLAS, "lazy": LAZY, "lean": {**BLAS, **LAZY}, "tensors-lean": {**NO_CV, **BLAS, **LAZY},
     "ortvalue": {"I48_ORTVALUE": "1"},
 }
 
@@ -119,7 +124,8 @@ def plan(suite):
             "baseline", "optimized", "rust", "rust-optimized"))
     if suite == "startup":
         return controlled(suite, "cold", ("cuda", "tensorrt"), (1,), 10, lambda *_: (
-            "baseline", "rust", "pyc", "tensors", "tensors-nocv2"))
+            "baseline", "rust", "pyc", "tensors", "tensors-nocv2",
+            "openblas1", "isolated", "lazy", "lean", "tensors-lean"))
     if suite == "boundary":
         return controlled(suite, "diagnostic", PROVIDERS, (1,), 3, lambda *_: ("ortvalue",))
     if suite == "cores":

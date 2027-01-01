@@ -18,3 +18,17 @@ class StartupTest(unittest.TestCase):
         self.assertEqual({name: commands[name][-1] for name in ("numpy", "cv2", "onnxruntime")},
                          {name: f"import {name}" for name in ("numpy", "cv2", "onnxruntime")})
         self.assertEqual(commands["rust"], ["/b/seggpt-http", "--help"])
+
+    def test_isolated_and_single_thread_controls(self):
+        commands = startup.commands(Path("/b"))
+        self.assertIn("isolated", commands)
+        self.assertEqual(commands["isolated"][1:], ["-I", "-S", "-c", "pass"])
+        self.assertEqual(commands["openblas1"], commands["numpy"])
+
+    def test_openblas_limit_applies_only_to_the_numpy_control(self):
+        from unittest.mock import Mock
+
+        run = Mock()
+        startup.measure({"numpy": ["numpy"], "openblas1": ["numpy"]}, 1, run)
+        self.assertEqual(run.call_args_list[0].kwargs, {})
+        self.assertEqual(run.call_args_list[1].kwargs["env"]["OPENBLAS_NUM_THREADS"], "1")

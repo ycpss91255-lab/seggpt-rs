@@ -5,15 +5,19 @@ from time import time
 INTERPRETER = time()
 
 import ctypes
-import gc
 import json
 import os
 from pathlib import Path
-import resource
 import sys
 from time import perf_counter
 
-from tools.attribution.jetson import protocol
+LAZY = bool(os.getenv("I48_LAZY"))
+if LAZY:
+    PHASES = ("preprocess_ms", "session_ms", "postprocess_ms")
+else:
+    import gc
+    import resource
+    from tools.attribution.jetson.protocol import PHASES
 
 
 def providers(ep, n):
@@ -43,7 +47,7 @@ def session_settings(ep, environ):
 
 def phases(times, faults=None):
     row = {phase: (end - start) * 1000
-           for phase, start, end in zip(protocol.PHASES, times, times[1:])}
+           for phase, start, end in zip(PHASES, times, times[1:])}
     if faults:
         row["minor_faults"] = [end - start for start, end in zip(faults, faults[1:])]
     return row
@@ -174,7 +178,8 @@ def main(prepare=lambda common: None, interpreter=INTERPRETER):
 
     # 依序記錄各載入步驟的完成時間與記憶體，供冷啟動與 RSS 拆解。
     event("stage", name="interpreter", time=interpreter)
-    import hashlib
+    if not LAZY:
+        import hashlib
     stage("harness")
     import numpy  # noqa: F401
     stage("numpy")
@@ -202,8 +207,11 @@ def main(prepare=lambda common: None, interpreter=INTERPRETER):
     state = {}
     collections = Collections()
     if mode == "long":
+        import gc
         gc.callbacks.append(collections)
     count_faults = bool(os.getenv("I48_FAULTS"))
+    if count_faults:
+        import resource
 
     conversions = []
     if os.getenv("I48_ORTVALUE"):
@@ -230,6 +238,8 @@ def main(prepare=lambda common: None, interpreter=INTERPRETER):
     measure(mode, infer, lambda row: event("sample", **row), begin=lambda: event("begin"))
     event("done")
     mask = (state["mask"].astype("uint8") * 255).tobytes()
+    if LAZY:
+        import hashlib
     event("mask", sha256=hashlib.sha256(mask).hexdigest())
     finish()
     if output := os.getenv("I35_MASK"):

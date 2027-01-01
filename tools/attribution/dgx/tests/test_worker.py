@@ -68,3 +68,13 @@ class WorkerVariantTest(unittest.TestCase):
                 worker.main()
         self.assertEqual([call.kwargs["name"] for call in emit.call_args_list], ["interpreter", "harness"])
         self.assertEqual(emit.call_args_list[0].kwargs["time"], worker.INTERPRETER)
+
+    def test_lazy_import_skips_statistics_and_fault_tools(self):
+        import os
+        import subprocess
+
+        modules = subprocess.check_output([sys.executable, "-c",
+            "import sys; from tools.attribution.dgx import worker; print(list(sys.modules))"],
+            env={**os.environ, "I48_LAZY": "1"}, text=True)
+        for name in ("tools.attribution.jetson.protocol", "resource", "statistics"):
+            self.assertNotIn(name, modules)

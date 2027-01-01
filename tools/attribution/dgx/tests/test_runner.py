@@ -64,3 +64,26 @@ class RunnerTest(unittest.TestCase):
             (path / "result.json").write_text('{"shared_objects": ["shared.so"]}')
             cell = protocol.plan("startup")[0]
             self.assertEqual(runner.audited_libraries(Path(root) / cell.name, cell), [])
+
+    def test_isolated_startup_and_separate_import_diagnostics(self):
+        for cell in protocol.plan("startup"):
+            if cell.language == "rust":
+                continue
+            cmd = runner.command(cell, Path("/m"), Path("/b"), [1])
+            isolated = cell.variant in ("isolated", "lean", "tensors-lean")
+            self.assertEqual("-I" in cmd, isolated)
+            self.assertEqual("-S" in cmd, isolated)
+            self.assertNotIn("-X", cmd)
+            self.assertEqual(cmd[-4:-1], [cell.ep, "1", "cold"])
+        self.assertTrue(hasattr(runner, "import_diagnostics"))
+
+    def test_import_diagnostics_keep_one_log_per_python_variant(self):
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as root, patch.object(runner.subprocess, "run") as run:
+            run.return_value.stderr = "import time: example\nother\n"
+            runner.import_diagnostics(Path(root), Path("/m"), Path("/b"), [1])
+            logs = list(Path(root).glob("imports-*/importtime.log"))
+            self.assertEqual(len(logs), 9)
+            self.assertTrue(all(p.read_text() == "import time: example\n" for p in logs))
+            self.assertTrue(all("importtime" in call.args[0] for call in run.call_args_list))
