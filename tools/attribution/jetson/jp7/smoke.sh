@@ -16,16 +16,11 @@ trap ': > "$ws/cache/measure.owner"' EXIT
 dk python3 -m tools.attribution.jetson.runner "/ws/${out#"$ws"/}/runs" /ws/cache/models "$rust" --smoke > "$out/runner.log" 2>&1
 echo "runner exit=$?" >> "$out/runner.log"
 dk bash -c 'python3 -m pip freeze; python3 -c "import cv2; print(cv2.getBuildInformation())"; rustc -V 2>/dev/null; cat /etc/nv_tegra_release 2>/dev/null' > "$out/versions.txt" 2>&1
-dk bash -c '
-probe() { label=$1; shift; "$@" > /dev/null 2>&1 & pid=$!
-  for i in $(seq 1 1200); do grep -q "libonnxruntime_providers_tensorrt" /proc/$pid/maps 2>/dev/null && break; sleep 0.1; done
-  sleep 2
-  awk "{print \$6}" /proc/$pid/maps | grep -E "\.so" | sort -u | while read -r f; do echo "$label $(sha256sum "$f")"; done
-  wait $pid; }
-probe python python3 -m tools.attribution.jetson.worker tensorrt 1 cold /ws/cache/models/context_n1.onnx
-probe rust '"$rust"' --i35-worker tensorrt 1 cold /ws/cache/models/context_n1.onnx' > "$out/maps-sha256.txt" 2>&1
+dk timeout 600 python3 -m tools.attribution.jetson.jp7.maps_probe "$rust" "/ws/${out#"$ws"/}" \
+  > "$out/maps-sha256.txt" 2> "$out/maps-probe.log"
+echo "maps exit=$?" >> "$out/runner.log"
 # 任一格失敗就不標記完成，讓佇列停下。
-if grep -qE " failed$" "$out/runner.log" || ! grep -q "runner exit=0" "$out/runner.log"; then
+if ! grep -qx "maps exit=0" "$out/runner.log" || grep -qE " failed$" "$out/runner.log" || ! grep -q "runner exit=0" "$out/runner.log"; then
   echo SMOKE_FAILED >> "$out/runner.log"; exit 1
 fi
 echo SMOKE_DONE >> "$out/runner.log"

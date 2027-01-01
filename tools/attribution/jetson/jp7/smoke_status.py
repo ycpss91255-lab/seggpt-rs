@@ -8,7 +8,8 @@ def complete(path):
     if not path.is_file():
         return False
     lines = path.read_bytes().splitlines()
-    return b"SMOKE_DONE" in lines and not any(b"failed" in line.lower().split() for line in lines)
+    return (b"SMOKE_DONE" in lines and b"maps exit=0" in lines
+            and not any(b"failed" in line.lower().split() for line in lines))
 
 
 if __name__ == "__main__":

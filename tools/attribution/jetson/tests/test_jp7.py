@@ -33,9 +33,75 @@ class Jp7Test(unittest.TestCase):
             self.assertFalse(complete(path))
             for content, expected in (
                 ("runner exit=0\n", False),
-                ("cuda-n1-smoke-1-python failed\nSMOKE_DONE\n", False),
-                ("SMOKE_DONE\ntensorrt-n8-smoke-1-rust failed\n", False),
-                ("runner exit=0\nSMOKE_DONE\n", True),
+                ("maps exit=0\ncuda-n1-smoke-1-python failed\nSMOKE_DONE\n", False),
+                ("maps exit=0\nSMOKE_DONE\ntensorrt-n8-smoke-1-rust failed\n", False),
+                ("runner exit=0\nmaps exit=0\nSMOKE_DONE\n", True),
             ):
                 path.write_text(content)
                 self.assertEqual(complete(path), expected, content)
+
+    def test_maps_require_each_library_family_per_worker(self):
+        self.assertTrue((JP7 / "maps_probe.py").exists())
+        from tools.attribution.jetson.jp7.maps_probe import validate
+        common = ["libonnxruntime_providers_tensorrt.so", "libonnxruntime_providers_cuda.so",
+                  "libnvinfer.so.10", "libnvinfer_plugin.so.10", "libcudnn.so.9",
+                  "libcublas.so.13", "libcublasLt.so.13", "libcudart.so.13"]
+        for lang, core in (("python", "onnxruntime_pybind11_state.cpython-311-aarch64-linux-gnu.so"),
+                           ("rust", "libonnxruntime.so.1.24.0")):
+            names = common + [core]
+            validate(lang, names)
+            for missing in names:
+                with self.subTest(missing=missing), self.assertRaises(ValueError):
+                    validate(lang, [name for name in names if name != missing])
+
+    def test_maps_wait_for_session_and_keep_worker_alive_until_capture(self):
+        import sys
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        self.assertTrue((JP7 / "maps_probe.py").exists())
+        from tools.attribution.jetson.jp7 import maps_probe
+        program = """import json, os
+for stage in ('ready', 'begin', 'sample', 'done'):
+    print('I35 ' + json.dumps(dict(event=stage, pid=os.getpid())), flush=True)
+with open(os.environ['I35_MASK'], 'wb') as f:
+    f.write(b'x' * 300000)
+"""
+        def capture(pid, language):
+            self.assertTrue(Path(f"/proc/{pid}/maps").is_file())
+            return ["evidence"]
+
+        with TemporaryDirectory() as tmp, patch.object(maps_probe, "capture", side_effect=capture) as read:
+            self.assertEqual(maps_probe.probe("python", [sys.executable, "-c", program], tmp), ["evidence"])
+            read.assert_called_once()
+            for bad in ("pass", program.replace("'ready', ", "").split("with open")[0]):
+                with self.assertRaises(RuntimeError):
+                    maps_probe.probe("python", [sys.executable, "-c", bad], tmp)
+
+    def test_smoke_requires_maps_success_and_rejects_legacy_log(self):
+        from tools.attribution.jetson.jp7.smoke_status import complete
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            log = Path(tmp) / "runner.log"
+            log.write_text("runner exit=0\nSMOKE_DONE\n")
+            self.assertFalse(complete(log))
+            log.write_text("runner exit=0\nmaps exit=0\nSMOKE_DONE\n")
+            self.assertTrue(complete(log))
+        self.assertIn("tools.attribution.jetson.jp7.maps_probe", (JP7 / "smoke.sh").read_text())
+
+    def test_maps_hash_real_files_once_and_propagate_read_errors(self):
+        import hashlib
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from tools.attribution.jetson.jp7 import maps_probe
+
+        with TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "test library.so.1"
+            lib.write_bytes(b"sample")
+            lines = f"1-2 r-xp 0 00:00 1 {lib}\n" * 2
+            with patch.object(Path, "read_text", return_value=lines), patch.object(maps_probe, "validate"):
+                self.assertEqual(maps_probe.capture(10, "rust"),
+                                 [f"rust {hashlib.sha256(b'sample').hexdigest()}  {lib}"])
+                lib.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    maps_probe.capture(10, "rust")
