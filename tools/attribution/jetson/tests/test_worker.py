@@ -86,6 +86,23 @@ class WorkerTest(unittest.TestCase):
         worker.measure("diagnostic", lambda: next(calls), rows.append)
         self.assertEqual(rows, list(range(5, 35)))
 
+    def test_long_runs_record_one_thousand_samples_after_warmup(self):
+        calls = iter(range(2000))
+        rows = []
+        worker.measure("long", lambda: next(calls), rows.append)
+        self.assertEqual(rows, list(range(5, 1005)))
+
+    def test_collections_are_attached_to_the_inference_they_interrupt(self):
+        ticks = iter((1.0, 1.002, 5.0, 5.001))
+        log = worker.Collections(lambda: next(ticks))
+        log("start", {"generation": 0})
+        log("stop", {"generation": 0})
+        self.assertEqual([[generation, round(spent, 6)] for generation, spent in log.take()], [[0, 2.0]])
+        self.assertEqual(log.take(), [])
+        log("start", {"generation": 2})
+        log("stop", {"generation": 2})
+        self.assertEqual(log.take()[0][0], 2)
+
     def test_cold_measures_first_call(self):
         calls = iter(range(10))
         rows = []

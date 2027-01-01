@@ -1,6 +1,7 @@
 """Jetson 的 Python＋ORT 量測程序。"""
 
 import ctypes
+import gc
 import json
 import os
 from pathlib import Path
@@ -51,7 +52,7 @@ def measure(mode, infer, emit, *, begin=lambda: None):
     begin()
     deadline = perf_counter() + 600
     count = 0
-    while count < {"warm": 100, "diagnostic": 30, "cold": 1, "sustain": 0}[mode] or (
+    while count < {"long": 1000, "warm": 100, "diagnostic": 30, "cold": 1, "sustain": 0}[mode] or (
         mode == "sustain" and perf_counter() < deadline
     ):
         emit(infer())
@@ -88,6 +89,25 @@ def convert(run, record, clock=perf_counter):
         return array
 
     return execute
+
+
+class Collections:
+    """記錄每次垃圾回收的世代與毫秒數，附在當次推論的紀錄。"""
+
+    def __init__(self, clock=perf_counter):
+        self.clock = clock
+        self.started = None
+        self.rows = []
+
+    def __call__(self, phase, info):
+        if phase == "start":
+            self.started = self.clock()
+        else:
+            self.rows.append([info["generation"], (self.clock() - self.started) * 1000])
+
+    def take(self):
+        rows, self.rows = self.rows, []
+        return rows
 
 
 def event(name, **fields):
@@ -141,6 +161,9 @@ def main(prepare=lambda common: None):
     audit = {"provider_options": session.get_provider_options()} if os.getenv("I48_AUDIT") else {}
     event("ready", pid=os.getpid(), ort_version=ort.__version__, **audit)
     state = {}
+    collections = Collections()
+    if mode == "long":
+        gc.callbacks.append(collections)
     count_faults = bool(os.getenv("I48_FAULTS"))
 
     conversions = []
@@ -160,6 +183,8 @@ def main(prepare=lambda common: None):
 
         row = phases(step(state, lambda: common.inputs(*images), run,
                           lambda prediction: common.postprocess(prediction, images[0].shape), mark), faults)
+        if mode == "long":
+            row["gc"] = collections.take()
         if conversions:
             row["convert_ms"] = conversions.pop()
         return row

@@ -20,7 +20,7 @@ def complete(mode, exit_code, events):
         return False
     if mode == "sustain":
         return count > 0 and events[-1]["time"] - events[1]["time"] >= 600
-    return count == {"smoke": 1, "cold": 1, "warm": 100}[mode]
+    return count == {"smoke": 1, "cold": 1, "warm": 100, "long": 1000}[mode]
 
 
 def fresh_ack(request_time, ack_time, pending):
