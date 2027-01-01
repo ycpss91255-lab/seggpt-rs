@@ -51,3 +51,19 @@ class SummaryTest(unittest.TestCase):
             "tegrastats_samples": {"cpu": 1, "gpu": 1, "emc": 1},
             "tegrastats_total": 2,
         })
+
+    def test_interval_supports_six_pairs(self):
+        result = summary.interval([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+        self.assertEqual(result["count"], 6)
+        self.assertAlmostEqual(result["ci95"][0], 3.5 - 2.570582 * 1.8708287 / 6 ** 0.5, places=5)
+
+    def test_per_inference_cpu_and_emc_clocks_are_summarized(self):
+        samples = [{"pre_cpu": 4, "pre_cpu_khz": 729600, "post_cpu_khz": 1344000, "pre_emc_hz": 3199000000},
+                   {"pre_cpu": 5, "pre_cpu_khz": 1344000, "post_cpu_khz": 1344000, "pre_emc_hz": 3199000000},
+                   {"pre_cpu": 5, "pre_cpu_khz": None, "post_cpu_khz": 2201600, "pre_emc_hz": 2133000000}]
+        clocks = summary.inference_clocks(samples)
+        self.assertEqual(clocks["pre_cpu_mhz"], {"p50": 1036.8, "min": 729.6, "max": 1344.0, "count": 2})
+        self.assertEqual(clocks["post_cpu_mhz"]["p50"], 1344.0)
+        self.assertEqual(clocks["emc_mhz"], {"p50": 3199.0, "min": 2133.0, "max": 3199.0, "count": 3})
+        self.assertEqual(clocks["cores"], [4, 5])
+        self.assertIsNone(summary.inference_clocks([{"preprocess_ms": 1}]))

@@ -37,3 +37,37 @@ class RunnerTest(unittest.TestCase):
                          steps[:3])
         self.assertEqual(runner.select(steps, ep="cuda", ns={1, 8}, modes={"warm"}),
                          [steps[0], steps[1], steps[4]])
+
+    def test_utmp_users_are_parsed_from_the_glibc_record_layout(self):
+        import struct
+
+        def record(kind, user, line):
+            data = bytearray(384)
+            struct.pack_into("<hxxi32s4s32s", data, 0, kind, 100, line.encode(), b"ts/0", user.encode())
+            return bytes(data)
+
+        raw = record(7, "cyc", "pts/0") + record(8, "gone", "pts/1") + record(7, "alice", "pts/2")
+        self.assertEqual(runner.login_users(raw), ["cyc", "alice"])
+
+    def test_host_check_flags_other_cpu_and_other_users(self):
+        samples = [
+            {"time": 0.0, "host_busy_ticks": 0, "worker_ticks": 0, "loadavg_1m": 1.0, "users": ["cyc"]},
+            {"time": 1.0, "host_busy_ticks": 150, "worker_ticks": 120, "loadavg_1m": 1.2, "users": ["cyc"]},
+            {"time": 2.0, "host_busy_ticks": 300, "worker_ticks": 240, "loadavg_1m": 1.3, "users": ["cyc"]},
+        ]
+        check = runner.host_check(samples, ticks_per_second=100, own_user="cyc")
+        self.assertAlmostEqual(check["other_cpu_cores_mean"], 0.3)
+        self.assertEqual(check["loadavg_1m_max"], 1.3)
+        self.assertFalse(check["flagged"])
+        busy = [dict(row, host_busy_ticks=row["host_busy_ticks"] * 3) for row in samples]
+        self.assertTrue(runner.host_check(busy, ticks_per_second=100, own_user="cyc")["flagged"])
+        visitor = [dict(row, users=["cyc", "alice"]) for row in samples]
+        check = runner.host_check(visitor, ticks_per_second=100, own_user="cyc")
+        self.assertEqual(check["other_users"], ["alice"])
+        self.assertTrue(check["flagged"])
+
+    def test_cpuset_parsing(self):
+        self.assertEqual(runner.cpuset("4-7"), {4, 5, 6, 7})
+        self.assertEqual(runner.cpuset("0,2,8-9"), {0, 2, 8, 9})
+        with self.assertRaises(ValueError):
+            runner.cpuset("7-4")

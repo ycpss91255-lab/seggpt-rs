@@ -9,7 +9,16 @@ import sys
 from threading import Event, Thread
 from time import monotonic, sleep, time, time_ns
 
+from tools.attribution.cpu_usage import process_tree_ticks
 from tools.attribution.jetson.protocol import plan
+
+UTMP = Path("/host/utmp")
+EMC = Path("/sys/class/devfreq/bwmgr/cur_freq")
+GPU = Path("/sys/class/devfreq/17000000.gpu/cur_freq")
+CPU_POLICIES = Path("/sys/devices/system/cpu/cpufreq")
+# 共用實驗室機逐程序檢查：他人 CPU 平均超過 0.5 核或有其他使用者登入即標記重跑（#46 審查 M4）。
+MAX_OTHER_CORES = 0.5
+RETRIES = 3
 
 
 def complete(mode, exit_code, events):
@@ -43,6 +52,70 @@ def clocks(directory, state, audit):
     raise RuntimeError(f"未收到新的 ack-{state}")
 
 
+def cpuset(text):
+    cpus = set()
+    for part in text.split(","):
+        low, _, high = part.partition("-")
+        low, high = int(low), int(high or low)
+        if high < low:
+            raise ValueError(f"cpuset 範圍錯誤：{part}")
+        cpus.update(range(low, high + 1))
+    return cpus
+
+
+def login_users(raw):
+    """glibc utmp（384 bytes／筆）中 USER_PROCESS 的使用者名稱。"""
+    users = []
+    for offset in range(0, len(raw) - 383, 384):
+        if int.from_bytes(raw[offset:offset + 2], "little") == 7:
+            users.append(raw[offset + 44:offset + 76].split(b"\0", 1)[0].decode(errors="replace"))
+    return users
+
+
+def read_int(path):
+    try:
+        return int(path.read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def host_sample(worker):
+    fields = next(line.split() for line in Path("/proc/stat").read_text().splitlines()
+                  if line.startswith("cpu "))
+    busy = sum(int(fields[index]) for index in (1, 2, 3, 6, 7))
+    try:
+        worker_ticks = process_tree_ticks(Path("/proc"), worker) if worker else None
+    except (FileNotFoundError, ProcessLookupError):
+        worker_ticks = None
+    try:
+        users = login_users(UTMP.read_bytes())
+    except OSError:
+        users = None
+    return {"loadavg_1m": os.getloadavg()[0], "host_busy_ticks": busy, "worker_ticks": worker_ticks,
+            "users": users, "emc_hz": read_int(EMC), "gpu_hz": read_int(GPU),
+            "cpu_policy_khz": {path.name: read_int(path / "scaling_cur_freq")
+                               for path in sorted(CPU_POLICIES.glob("policy*"))}}
+
+
+def host_check(samples, *, ticks_per_second, own_user):
+    rates = []
+    for first, second in zip(samples, samples[1:]):
+        if None in (first.get("worker_ticks"), second.get("worker_ticks")):
+            continue
+        seconds = second["time"] - first["time"]
+        if seconds <= 0:
+            continue
+        other = ((second["host_busy_ticks"] - first["host_busy_ticks"])
+                 - (second["worker_ticks"] - first["worker_ticks"])) / ticks_per_second / seconds
+        rates.append(max(other, 0.0))
+    users = sorted({user for row in samples for user in (row.get("users") or []) if user != own_user})
+    mean = sum(rates) / len(rates) if rates else None
+    return {"other_cpu_cores_mean": mean, "other_cpu_cores_max": max(rates) if rates else None,
+            "loadavg_1m_max": max(row["loadavg_1m"] for row in samples) if samples else None,
+            "other_users": users, "utmp_readable": all(row.get("users") is not None for row in samples),
+            "flagged": bool(users) or mean is None or mean > MAX_OTHER_CORES}
+
+
 def system_sample():
     available = next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
                      if line.startswith("MemAvailable:"))
@@ -65,14 +138,17 @@ def host_reading(line):
     return None
 
 
-def telemetry(stop, output):
+def telemetry(stop, output, worker=lambda: None, collected=None):
     while not stop.is_set():
-        output.write(json.dumps({"time": time(), **system_sample()}) + "\n")
+        row = {"time": time(), **system_sample(), **host_sample(worker())}
+        if collected is not None:
+            collected.append(row)
+        output.write(json.dumps(row) + "\n")
         output.flush()
         stop.wait(0.5)
 
 
-def execute(step, destination, model, rust):
+def execute(step, destination, model, rust, affinity=None):
     ep, n, mode, _, language = step
     destination.mkdir(parents=True, exist_ok=True)
     if not model.is_file():
@@ -88,13 +164,18 @@ def execute(step, destination, model, rust):
             destination / "stderr.log"
         ).open("w") as errors:
             stop = Event()
-            thread = Thread(target=telemetry, args=(stop, signals))
+            pid = {}
+            collected = []
+            thread = Thread(target=telemetry, args=(stop, signals, lambda: pid.get("worker"), collected))
             thread.start()
             events = []
             try:
                 started = time()
+                pin = (lambda: os.sched_setaffinity(0, affinity)) if affinity else None
                 with subprocess.Popen([*command, ep, str(n), actual_mode, str(model)],
-                                      stdout=subprocess.PIPE, stderr=errors, text=True, env=env) as worker:
+                                      stdout=subprocess.PIPE, stderr=errors, text=True, env=env,
+                                      preexec_fn=pin) as worker:
+                    pid["worker"] = worker.pid
                     for line in worker.stdout:
                         if line.startswith("I35 "):
                             events.append(json.loads(line[4:]))
@@ -104,13 +185,33 @@ def execute(step, destination, model, rust):
             finally:
                 stop.set()
                 thread.join()
+        during = [row for row in collected if row.get("worker_ticks") is not None]
         result = {"status": "complete" if complete(mode, exit_code, events) else "failed",
-                  "model": model.name, "started": started, "exit_code": exit_code, "events": events}
+                  "model": model.name, "started": started, "exit_code": exit_code, "events": events,
+                  "affinity": sorted(affinity) if affinity else None,
+                  "host_check": host_check(during, ticks_per_second=os.sysconf("SC_CLK_TCK"),
+                                           own_user=os.environ.get("SEGGPT_HOST_USER", ""))}
     result["step"] = step
     temporary = destination / "result.tmp"
     temporary.write_text(json.dumps(result, ensure_ascii=False) + "\n")
     temporary.replace(destination / "result.json")
+    if result["status"] == "complete" and result.get("host_check", {}).get("flagged"):
+        return "flagged"
     return result["status"]
+
+
+def run_step(step, destination, model, rust, affinity=None):
+    """被標記（外部負載或他人登入）的程序移到 attempts 後重跑，最多 RETRIES 次；保留最後一次。"""
+    for attempt in range(RETRIES + 1):
+        if attempt:
+            sleep(60)
+        status = execute(step, destination, model, rust, affinity)
+        if status != "flagged" or attempt == RETRIES:
+            return status
+        archive = destination.parent / "attempts" / f"{destination.name}-flagged-{attempt + 1}"
+        archive.parent.mkdir(exist_ok=True)
+        destination.rename(archive)
+    return status
 
 
 def select(steps, ep=None, ns=None, modes=None):
@@ -129,6 +230,7 @@ def main():
     parser.add_argument("--mode", choices=("warm", "cold", "sustain"), action="append")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--clocks", type=Path)
+    parser.add_argument("--cpuset", type=cpuset, help="兩端 worker 綁定的核心，例如 4-7（核心綁定對照）")
     args = parser.parse_args()
 
     steps = plan()
@@ -142,7 +244,12 @@ def main():
         for ep, n, mode, pair, language in select(steps, args.ep, set(args.n or ()), set(args.mode or ())):
             model = args.models / (f"seggpt_n{n}.onnx" if ep == "cuda" else f"context_n{n}.onnx")
             name = f"{ep}-n{n}-{mode}-{pair}-{language}"
-            status = execute((ep, n, mode, pair, language), args.output / name, model, args.rust)
+            destination = args.output / name
+            done = destination / "result.json"
+            if done.is_file() and json.loads(done.read_text()).get("status") == "complete":
+                print(f"{name} skip", flush=True)
+                continue
+            status = run_step((ep, n, mode, pair, language), destination, model, args.rust, args.cpuset)
             print(f"{name} {status}", flush=True)
     finally:
         if args.clocks:

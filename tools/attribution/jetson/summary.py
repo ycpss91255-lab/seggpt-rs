@@ -16,8 +16,8 @@ from tools.attribution.jetson.protocol import PHASES, latencies, plan
 from tools.attribution.jetson.runner import host_reading
 
 
-# 主矩陣各格固定為三對暖機或五對冷啟動。
-T95 = {1: 12.706205, 2: 4.302653, 3: 3.182446, 4: 2.776445}
+# 主矩陣各格為暖機 4 對、冷啟動 6 對；#35 與 #46 首輪為 3／5 對。
+T95 = {1: 12.706205, 2: 4.302653, 3: 3.182446, 4: 2.776445, 5: 2.570582}
 
 
 def interval(values):
@@ -94,6 +94,24 @@ def energy(samples, start, end, count):
     }
 
 
+def inference_clocks(samples):
+    """逐筆推論前後的 CPU 核心頻率與 EMC；舊資料沒有這些欄位時回傳 None。"""
+    def stats(values):
+        values = sorted(values)
+        if not values:
+            return None
+        middle = len(values) // 2
+        p50 = values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2
+        return {"p50": round(p50, 3), "min": values[0], "max": values[-1], "count": len(values)}
+
+    if not any("pre_cpu_khz" in row for row in samples):
+        return None
+    pick = lambda key, scale: [row[key] / scale for row in samples if row.get(key) is not None]
+    return {"pre_cpu_mhz": stats(pick("pre_cpu_khz", 1000)), "post_cpu_mhz": stats(pick("post_cpu_khz", 1000)),
+            "emc_mhz": stats(pick("pre_emc_hz", 1e6)),
+            "cores": sorted({row["pre_cpu"] for row in samples if row.get("pre_cpu") is not None})}
+
+
 def summarize(result, telemetry):
     if result["status"] != "complete":
         return {"status": result["status"], "exit_code": result.get("exit_code")}
@@ -116,6 +134,11 @@ def summarize(result, telemetry):
         "power": energy(telemetry, begin["time"], finish["time"], len(samples)),
         "temperatures_c": summarize_thermals(telemetry, window),
         "clocks": clock_and_fan(telemetry, telemetry, window),
+        "inference_clocks": inference_clocks(samples),
+        "host_check": result.get("host_check"),
+        "affinity": result.get("affinity"),
+        "ready_info": {key: ready.get(key) for key in ("ort_build_info", "numpy", "opencv", "pillow", "rustc",
+                                                        "cv2_threads", "affinity", "controls", "parity")},
     }
     mode = result["step"][2]
     if mode == "cold":

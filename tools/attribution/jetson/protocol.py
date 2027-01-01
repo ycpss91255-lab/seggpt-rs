@@ -10,7 +10,8 @@ def plan():
     runs = []
     for ep in ("cuda", "tensorrt"):
         for n in (1, 2, 4, 8):
-            for mode, pairs in (("warm", 3), ("cold", 5)):
+            # 偶數對，先後順序各半（#46 審查 m4）。
+            for mode, pairs in (("warm", 4), ("cold", 6)):
                 for pair in range(1, pairs + 1):
                     languages = ("python", "rust") if pair % 2 else ("rust", "python")
                     runs.extend((ep, n, mode, pair, language) for language in languages)
