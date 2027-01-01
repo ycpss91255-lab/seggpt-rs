@@ -171,6 +171,69 @@ class ColdStartTest(unittest.TestCase):
         changed = dict(marks, decode_done=25, infer_start=35, first_done=40)
         self.assertEqual(round2_m7.durations(changed)["excluding_decode"], 12)
 
+    def test_input_files_reject_external_paths_and_symlinks(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        self.assertTrue(hasattr(round2_m7, "input_files"))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "testset"
+            data.mkdir()
+            (data / "link").symlink_to(root / "other")
+            case = {"target": "target", "refs": [{"image": "ref", "mask": "mask"}]}
+            self.assertEqual(round2_m7.input_files(root, data, case),
+                             [root / "seggpt_n1.onnx", data / "target", data / "ref", data / "mask"])
+            for name in ("../other", "link", str(root / "other")):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    round2_m7.input_files(root, data, dict(case, target=name))
+
+    def test_cold_advises_only_after_checking_every_owner(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as tmp, patch.object(round2_m7.os, "posix_fadvise") as advise:
+            paths = [Path(tmp) / key for key in round2_m7.INPUTS]
+            for path in paths:
+                path.write_bytes(b"x")
+            from types import SimpleNamespace
+            uid = 1001
+            owned = SimpleNamespace(st_mode=paths[0].stat().st_mode, st_uid=uid)
+            other = SimpleNamespace(st_mode=owned.st_mode, st_uid=1002)
+            with patch.object(round2_m7.os, "geteuid", return_value=uid), \
+                    patch.object(round2_m7.os, "fstat", side_effect=[owned, other]):
+                with self.assertRaises(PermissionError):
+                    round2_m7.cache_state(paths, "cold")
+            advise.assert_not_called()
+            with patch.object(round2_m7.os, "geteuid", return_value=uid), \
+                    patch.object(round2_m7.os, "fstat", return_value=owned), \
+                    patch.object(round2_m7, "residency", return_value=(0, 1)) as check:
+                state = round2_m7.cache_state(paths, "cold")
+            self.assertTrue(round2_m7.verified(state, "cold"))
+            self.assertEqual(check.call_count, 4)
+            self.assertEqual(advise.call_count, 4)
+            for call in advise.call_args_list:
+                self.assertEqual(call.args[1:], (0, 0, round2_m7.os.POSIX_FADV_DONTNEED))
+
+    def test_resume_requires_verified_cache_and_matching_timing(self):
+        self.assertTrue(hasattr(round2_m7, "reusable"))
+        marks = dict(zip(round2_m7.STAGES, range(1, 8)))
+        result = dict(first_inference_seconds=1, inference_seconds=1, idle_rss_bytes=1,
+                      inference_peak_rss_bytes=1, import_variant="standard",
+                      file_cache_residency={key: [0, 1] for key in round2_m7.INPUTS},
+                      startup_monotonic_seconds=marks, startup_seconds=round2_m7.durations(marks))
+        self.assertTrue(round2_m7.reusable(result, "cold", "standard"))
+        self.assertFalse(round2_m7.reusable(result, "warm", "standard"))
+        self.assertFalse(round2_m7.reusable(result, "cold", "minimal"))
+        for key in result:
+            partial = result.copy()
+            del partial[key]
+            self.assertFalse(round2_m7.reusable(partial, "cold", "standard"), key)
+        for bad in ([1, 4], None, [0, 0], [0, 1, 2]):
+            result["file_cache_residency"]["mask"] = bad
+            self.assertFalse(round2_m7.reusable(result, "cold", "standard"))
+
     def test_rust_worker_marks_match_python_boundaries(self):
         from pathlib import Path
 

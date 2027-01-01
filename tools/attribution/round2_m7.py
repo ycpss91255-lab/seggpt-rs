@@ -182,26 +182,67 @@ def residency(path):
 INPUTS = ("model", "target", "reference", "mask")
 
 
+def input_files(models, data, case):
+    ref = case["refs"][0]
+    paths = []
+    for root, name in ((models, "seggpt_n1.onnx"), (data, case["target"]),
+                       (data, ref["image"]), (data, ref["mask"])):
+        path = (root / name).resolve()
+        if Path(name).is_absolute() or not path.is_relative_to(root.resolve()):
+            raise ValueError("M7 快取輸入超出模型或測試資料目錄")
+        paths.append(path)
+    return paths
+
+
 def verified(state, cache):
-    return (set(state) == set(INPUTS) and cache in {"warm", "cold"}
-            and all(total > 0 and resident == (total if cache == "warm" else 0)
-                    for resident, total in state.values()))
+    if not isinstance(state, dict) or set(state) != set(INPUTS) or cache not in {"warm", "cold"}:
+        return False
+    for item in state.values():
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return False
+        resident, total = item
+        if type(total) is not int or type(resident) is not int or total <= 0:
+            return False
+        if resident != (total if cache == "warm" else 0):
+            return False
+    return True
+
+
+def reusable(result, cache, variant):
+    from tools.attribution import desktop
+
+    try:
+        if (not isinstance(result, dict) or result.get("import_variant") != variant
+                or not verified(result.get("file_cache_residency"), cache)):
+            return False
+        marks = result["startup_monotonic_seconds"]
+        check_marks(marks)
+        return (result["startup_seconds"] == durations(marks)
+                and "warmup" not in result and desktop.completed_result(result))
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def cache_state(paths, cache):
+    from contextlib import ExitStack
+
     if cache not in {"warm", "cold"}:
         raise ValueError(cache)
-    for path in paths:
-        with path.open("rb") as stream:
-            if cache == "warm":
-                while stream.read(8 * 1024 * 1024):
-                    pass
-            else:
+    with ExitStack() as stack:
+        streams = [stack.enter_context(path.open("rb")) for path in paths]
+        if cache == "cold":
+            # 全部檔案通過檢查後才對相同的 fd 提出建議。
+            for stream in streams:
                 info = os.fstat(stream.fileno())
                 uid = os.geteuid()
                 if not uid or info.st_uid != uid or not stat.S_ISREG(info.st_mode):
                     raise PermissionError("只允許非 root 使用者對自有一般檔案提出快取建議")
+            for stream in streams:
                 os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        else:
+            for stream in streams:
+                while stream.read(8 * 1024 * 1024):
+                    pass
     # 所有輸入處理完才核對，避免同名影像互相覆蓋。
     return {key: residency(path) for key, path in zip(INPUTS, paths, strict=True)}
 
@@ -242,17 +283,17 @@ def main():
     import json
     metadata = args.data / "testset" / "cases.json"
     case = json.loads(metadata.read_text())[0]
-    reference = case["refs"][0]
-    files = [args.models / "seggpt_n1.onnx",
-             *(metadata.parent / name for name in (case["target"], reference["image"], reference["mask"]))]
+    files = input_files(args.models, metadata.parent, case)
     for cache in ("warm", "cold"):
         for variant, step in runs(cache):
             target = args.output / cache / variant / step.name
             if (target / "result.json").is_file():
-                old = json.loads((target / "result.json").read_text())
-                if (old.get("startup_monotonic_seconds") and old.get("import_variant") == variant
-                        and (step.language != "python" or (target / "m7.mask").is_file())
-                        and verified(old.get("file_cache_residency", {}), cache) and desktop.completed_result(old)):
+                try:
+                    old = json.loads((target / "result.json").read_text())
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    old = None
+                if (reusable(old, cache, variant)
+                        and (step.language != "python" or (target / "m7.mask").is_file())):
                     continue
 
             def work():
