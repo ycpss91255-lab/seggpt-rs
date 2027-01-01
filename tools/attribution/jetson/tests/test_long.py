@@ -157,3 +157,22 @@ class LongRunTest(unittest.TestCase):
         self.assertFalse(runner.long_complete(result))
         self.assertFalse(runner.long_complete(self.result(count=999)))
         self.assertTrue(runner.long_complete(self.result(language="rust")))
+
+    def test_queue_long_only_n1_two_pairs_and_resume(self):
+        jp7 = Path(runner.__file__).parent / "jp7"
+        queue = (jp7 / "queue.sh").read_text()
+        self.assertIn('run long "cuda:1 tensorrt:1" "" --mode long --long-pairs 2', queue)
+        self.assertIn('MATRIX_DONE ${args[*]}', queue)
+        self.assertIn('echo "groups $groups"', (jp7 / "matrix.sh").read_text())
+
+    def test_long_summary_limits_pending_to_scheduled_groups(self):
+        with TemporaryDirectory() as tmp, patch("builtins.print") as output:
+            raw = Path(tmp) / "raw"
+            raw.mkdir()
+            (raw.parent / "inputs.txt").write_text("groups cuda:1 tensorrt:1\nrunner --mode long --long-pairs 2\n")
+            with patch("sys.argv", ["summary", str(raw)]):
+                summary.main()
+            steps = [row["step"] for row in json.loads(output.call_args.args[0])["runs"]]
+            self.assertEqual(len(steps), 8)
+            self.assertEqual({tuple(s[:3]) for s in steps}, {("cuda", 1, "long"), ("tensorrt", 1, "long")})
+            self.assertEqual([s[4] for s in steps], ["python", "rust", "rust", "python"] * 2)

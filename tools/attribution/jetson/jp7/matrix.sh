@@ -41,12 +41,13 @@ gate() {
   done
   log "gate pass load=$l gr3d=$g users=$(who | awk '{print $1}' | sort -u | tr '\n' ' ')"
 }
+groups=${SEGGPT_GROUPS:-cuda:1 cuda:8 tensorrt:1 tensorrt:8}
 control=()
 for item in ${SEGGPT_CONTROL_ENV:-}; do control+=(-e "$item"); done
 { echo "repo $(git -C "$repo" rev-parse HEAD)"; sha256sum "$rust" "$ws"/cache/models/*.onnx;
   for n in 1 2 4 8; do sha256sum "$(readlink -f "$ws/cache/models/engine_n$n.engine")"; done
-  echo "control ${SEGGPT_CONTROL_ENV:-none}"; echo "runner $*"; } > "$out/inputs.txt" 2>&1
-for group in ${SEGGPT_GROUPS:-cuda:1 cuda:8 tensorrt:1 tensorrt:8}; do
+  echo "groups $groups"; echo "control ${SEGGPT_CONTROL_ENV:-none}"; echo "runner $*"; } > "$out/inputs.txt" 2>&1
+for group in $groups; do
   ep=${group%%:*}; n=${group##*:}
   while :; do
     exec 8>"$ws/cache/measure.lock"; flock 8

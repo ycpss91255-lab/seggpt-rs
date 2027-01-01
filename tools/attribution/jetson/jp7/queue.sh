@@ -72,4 +72,5 @@ run cv2-one-thread "cuda:1 cuda:8" "I35_CV2_THREADS=1" "${baseline[@]}"
 run pinned-cpu4-7 "cuda:1 cuda:8" "" "${baseline[@]}" --cpuset 4-7
 run iobinding "$ends" "I35_IOBINDING=1" "${baseline[@]}"
 run smaps "$all" "" --smaps --mode warm --warm-pairs 2
+run long "cuda:1 tensorrt:1" "" --mode long --long-pairs 2
 log QUEUE_DONE

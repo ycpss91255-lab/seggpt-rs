@@ -256,9 +256,11 @@ def main():
             counts[mode] = max(counts[mode], pair + pair % 2)
     # JP7 保存完整的 runner 參數，避免把未排程的模式與對數列為 pending。
     inputs = args.raw.parent / "inputs.txt"
-    modes = None
+    modes = groups = None
     if inputs.is_file():
-        command = next((line.split()[1:] for line in inputs.read_text().splitlines()
+        lines = inputs.read_text().splitlines()
+        groups = next((set(line.split()[1:]) for line in lines if line.startswith("groups ")), None)
+        command = next((line.split()[1:] for line in lines
                         if line.startswith("runner ")), [])
         options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
         options.add_argument("--mode", action="append")
@@ -272,6 +274,8 @@ def main():
             counts["long"] = config.long_pairs or 2
     for step in select(plan(counts["warm"], counts["cold"], counts["long"] or None), modes=modes):
         ep, n, mode, pair, language = step
+        if groups is not None and f"{ep}:{n}" not in groups:
+            continue
         directory = args.raw / f"{ep}-n{n}-{mode}-{pair}-{language}"
         result_path = directory / "result.json"
         telemetry_path = directory / "signals.jsonl"
