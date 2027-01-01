@@ -1,3 +1,4 @@
+import json
 import unittest
 import weakref
 
@@ -36,6 +37,16 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(worker.phases([0, 1, 3, 6]), {
             "preprocess_ms": 1000, "session_ms": 2000, "postprocess_ms": 3000})
         self.assertEqual(worker.phases([0, 1, 3, 6], [5, 15, 15, 18])["minor_faults"], [10, 0, 3])
+
+    def test_stage_events_carry_the_step_name(self):
+        with patch("builtins.print") as output:
+            try:
+                worker.event("stage", name="decode")
+            except TypeError as error:
+                self.fail(error)
+        row = json.loads(output.call_args.args[0].removeprefix("I35 "))
+        self.assertEqual((row["event"], row["name"]), ("stage", "decode"))
+        self.assertGreater(row["VmRSS"], 0)
 
     def test_memory_rows_split_resident_pages_by_source(self):
         status = "Name:\tx\nVmHWM:\t 90 kB\nVmRSS:\t 70 kB\nRssAnon:\t 20 kB\nRssFile:\t 50 kB\n"

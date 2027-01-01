@@ -110,7 +110,7 @@ class Collections:
         return rows
 
 
-def event(name, **fields):
+def event(name, /, **fields):
     if name in ("stage", "ready", "done"):
         fields.update(memory(Path("/proc/self/status").read_text()))
     print("I35 " + json.dumps({"event": name, "time": time(), **fields}), flush=True)
