@@ -29,6 +29,17 @@ fn environment() -> Result<Environment> {
     Ok(environment)
 }
 
+/// N=8 CUDA arena 上限；預設 15 GiB，統一記憶體的 Jetson 以 `SEGGPT_N8_ARENA_BYTES` 調高。
+pub fn n8_arena_bytes(value: Option<&str>) -> std::result::Result<usize, String> {
+    match value {
+        None => Ok(15 * 1024 * 1024 * 1024),
+        Some(text) => match text.parse::<usize>() {
+            Ok(bytes) if bytes > 0 => Ok(bytes),
+            _ => Err(format!("SEGGPT_N8_ARENA_BYTES 須為正整數：{text:?}")),
+        },
+    }
+}
+
 pub fn cuda_provider(tf32: bool, n: usize) -> ep::CUDA {
     let mut cuda = ep::CUDA::default().with_tf32(tf32);
     // 與 #35 的大型 sweep 使用相同的分配策略及 cuDNN 搜尋設定。
@@ -38,9 +49,10 @@ pub fn cuda_provider(tf32: bool, n: usize) -> ep::CUDA {
             .with_conv_algorithm_search(ep::cuda::ConvAlgorithmSearch::Heuristic);
     }
     if n == 8 {
-        cuda = cuda
-            .with_conv_max_workspace(false)
-            .with_memory_limit(15 * 1024 * 1024 * 1024);
+        cuda = cuda.with_conv_max_workspace(false).with_memory_limit(
+            n8_arena_bytes(std::env::var("SEGGPT_N8_ARENA_BYTES").ok().as_deref())
+                .unwrap_or_else(|error| panic!("{error}")),
+        );
     }
     cuda
 }
@@ -219,7 +231,16 @@ fn cuda_arena_peak_mb(session: &Session) -> Result<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::cuda_provider;
+    use super::{cuda_provider, n8_arena_bytes};
+
+    #[test]
+    fn n8_arena_limit_defaults_to_15_gib_and_accepts_only_positive_overrides() {
+        assert_eq!(n8_arena_bytes(None), Ok(15 * 1024 * 1024 * 1024));
+        assert_eq!(n8_arena_bytes(Some("30064771072")), Ok(30_064_771_072));
+        for invalid in ["0", "-1", "many", ""] {
+            assert!(n8_arena_bytes(Some(invalid)).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn api_cuda_provider_matches_spike_thresholds() {

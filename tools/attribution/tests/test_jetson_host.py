@@ -25,6 +25,8 @@ class JetsonHostTest(unittest.TestCase):
         for desktop_only in ("/dev/dxg", "--runtime", "/usr/lib/wsl:/usr/lib/wsl:ro"):
             self.assertNotIn(desktop_only, args)
         self.assertEqual(args[args.index("--network") + 1], "none")
+        # 冒煙測試：15 GiB 在統一記憶體上 N=8 CUDA 會 OOM，兩端同設 28 GiB 才完成。
+        self.assertIn(f"SEGGPT_N8_ARENA_BYTES={28 * 1024**3}", args)
         self.assertEqual(jetson_host.container("cell", network="host")[
             jetson_host.container("cell", network="host").index("--network") + 1], "host")
 

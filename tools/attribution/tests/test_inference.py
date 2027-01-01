@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -92,6 +93,17 @@ class InferenceTest(unittest.TestCase):
                                                         "arena_extend_strategy": "kSameAsRequested",
                                                         "cudnn_conv_algo_search": "HEURISTIC"}),
                          ]))
+
+    def test_n8_arena_limit_can_be_raised_for_unified_memory_boards(self):
+        models = Path("/models")
+        with patch.dict(os.environ, {"SEGGPT_N8_ARENA_BYTES": str(28 * 1024**3)}):
+            _, providers = inference.session_config(models, 8, "cuda")
+            self.assertEqual(providers[0][1]["gpu_mem_limit"], str(28 * 1024**3))
+            _, providers = inference.session_config(models, 4, "cuda")
+            self.assertNotIn("gpu_mem_limit", providers[0][1])
+        for invalid in ("0", "-1", "many"):
+            with patch.dict(os.environ, {"SEGGPT_N8_ARENA_BYTES": invalid}), self.assertRaises(ValueError):
+                inference.session_config(models, 8, "cuda")
 
     def test_sweep_builds_exactly_one_case_for_the_requested_n(self):
         cases = [{"id": "bike", "target": "target.png", "refs": ["first", "second"]}]

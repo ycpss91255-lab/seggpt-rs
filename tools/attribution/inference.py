@@ -12,6 +12,14 @@ from tools.attribution.sampling import latency, load_summary
 TIMING_KEYS = ("preprocess_ms", "session_ms", "postprocess_ms", "end_to_end_ms")
 
 
+def n8_arena_bytes():
+    """N=8 CUDA arena 上限；預設 15 GiB，統一記憶體的 Jetson 以環境變數調高。"""
+    value = os.environ.get("SEGGPT_N8_ARENA_BYTES", str(15 * 1024**3))
+    if not value.isdigit() or int(value) <= 0:
+        raise ValueError(f"SEGGPT_N8_ARENA_BYTES 須為正整數：{value!r}")
+    return int(value)
+
+
 def session_config(model_dir, n, ep):
     path = model_dir / f"seggpt_n{n}.onnx"
     if ep == "cpu":
@@ -20,7 +28,7 @@ def session_config(model_dir, n, ep):
     if n >= 4:
         cuda.update(arena_extend_strategy="kSameAsRequested", cudnn_conv_algo_search="HEURISTIC")
     if n == 8:
-        cuda.update(cudnn_conv_use_max_workspace="0", gpu_mem_limit=str(15 * 1024**3))
+        cuda.update(cudnn_conv_use_max_workspace="0", gpu_mem_limit=str(n8_arena_bytes()))
     providers = [("CUDAExecutionProvider", cuda)]
     if ep == "tensorrt-context":
         providers.insert(0, "TensorrtExecutionProvider")

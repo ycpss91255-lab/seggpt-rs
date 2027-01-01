@@ -26,9 +26,14 @@ GATE_SECONDS = 600
 REQUEUE_SECONDS = 120
 
 
+# 冒煙測試：15 GiB 上限在統一記憶體上 N=8 CUDA 會 OOM，兩端同設 28 GiB 才完成。
+N8_ARENA_BYTES = 28 * 1024**3
+
+
 def container(name, network="none"):
     return ["docker", "run", "--rm", "--name", name, "--device", "nvidia.com/gpu=all",
-            "--network", network, "--label", "seggpt.desktop=i31"]
+            "--network", network, "--label", "seggpt.desktop=i31",
+            "-e", f"SEGGPT_N8_ARENA_BYTES={N8_ARENA_BYTES}"]
 
 
 def gr3d(line):
