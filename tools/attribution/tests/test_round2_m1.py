@@ -168,3 +168,26 @@ class HttpMatrixTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 round2_m6.check_ports(2)
             self.assertEqual([call.args[0][1] for call in bind.call_args_list], [8888, 8889])
+
+    def test_summary_includes_load_configuration_and_worker_dispatch(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            raw = {"rss": [{"rss_kib": 42}], "mode": "fixed-rate", "parallel": 4, "workers": 2,
+                   "rate": 2.5, "duration_seconds": 60,
+                   "samples": [{"worker": 0, "status": 200}, {"worker": 1, "status": 500},
+                               {"worker": 0, "status": 200}, {"status": "client-capacity"}],
+                   "minutes": [{"offered": 4, "errors": 2, "completed_per_second": 2 / 60}]}
+            (target / "result.json").write_text(json.dumps(raw))
+            row = round2_m1.summarize(target)
+            for field in ("mode", "parallel", "workers", "rate", "duration_seconds"):
+                self.assertEqual(row.get(field), raw[field])
+            self.assertEqual(row["dispatched_by_worker"], [2, 1])
+            self.assertEqual(row["error_rate"], 0.5)
+            self.assertEqual(row["completed_per_second"], 2 / 60)
+            raw["minutes"] = [{"offered": 0, "errors": 0}]
+            raw["samples"] = []
+            (target / "result.json").write_text(json.dumps(raw))
+            self.assertIsNone(round2_m1.summarize(target)["error_rate"])

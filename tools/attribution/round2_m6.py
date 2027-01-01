@@ -255,7 +255,7 @@ def load_service(step, model, body, target, rate, duration):
             points = (jetson_host.gpu_points(target) if desktop.HOST == "jetson"
                       else gpu_points(target / "gpu-samples.csv"))
             result["gpu_minutes"] = gpu_minutes(points, start, loaded_duration)
-            successes = sum(row["status"] == 200 for row in result["samples"])
+            successes = sum(row["completed"] for row in result["minutes"])
             result["inference_window"] = {
                 "start_unix_seconds": start, "end_unix_seconds": start + loaded_duration,
                 "gpu_timestamp_offset_minutes": 0, "inferences": successes,

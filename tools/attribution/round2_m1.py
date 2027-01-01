@@ -64,7 +64,13 @@ def summarize(directory):
     if not rss:
         raise RuntimeError("process RSS unavailable")
     stats = result["minutes"][0]
-    return {**stats, "error_rate": stats["errors"] / stats["offered"],
+    config = {key: result.get(key) for key in ("mode", "parallel", "workers", "rate", "duration_seconds")}
+    dispatched = [0] * result.get("workers", 1)
+    for row in result.get("samples", []):
+        if row["status"] != "client-capacity":
+            dispatched[row.get("worker", 0)] += 1
+    return {**config, **stats, "dispatched_by_worker": dispatched,
+            "error_rate": stats["errors"] / stats["offered"] if stats["offered"] else None,
             "rss_peak_kib": max(row["rss_kib"] for row in rss),
             "gpu": desktop_report.infer_gpu(directory)}
 

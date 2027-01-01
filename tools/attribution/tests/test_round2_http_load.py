@@ -78,3 +78,31 @@ class LoadTest(unittest.TestCase):
             round2_http_load.wait_ready(["http://test-a/infer", "http://test-b/infer"])
             self.assertEqual([call.args[0] for call in request.call_args_list],
                              ["http://test-a/healthz", "http://test-b/healthz"])
+
+    def test_latency_distribution_and_in_window_throughput_use_distinct_denominators(self):
+        rows = [{"second": 0, "status": 200, "latency_ms": 20, "completed_second": 0.02},
+                {"second": 1, "status": "client-capacity"},
+                {"second": 2, "status": "timeout", "latency_ms": 100, "completed_second": 2.1},
+                {"second": 9.99, "status": 200, "latency_ms": 40, "completed_second": 10.03}]
+        stats, = round2_http_load.summarize(rows, 10)
+        self.assertEqual(stats.get("dispatched"), 3)
+        self.assertEqual(stats["capacity_drops"], 1)
+        self.assertEqual(stats["successful"], 2)
+        self.assertEqual(stats["completed"], 1)
+        self.assertEqual(stats["errors"], 2)
+        self.assertEqual(stats["completed_per_second"], 0.1)
+        self.assertEqual(stats["p50_ms"], 30)
+        self.assertEqual(stats["p90_ms"], 38)
+        self.assertAlmostEqual(stats["p99_ms"], 39.8)
+
+    def test_incomplete_response_is_a_transport_error(self):
+        from http.client import IncompleteRead
+        from unittest.mock import patch
+        with patch.object(round2_http_load, "urlopen", side_effect=IncompleteRead(b"")), \
+                patch.object(round2_http_load, "sleep"):
+            try:
+                rows = round2_http_load.run("http://test/infer", b"x", rate=1, duration=1,
+                                            parallel=1, timeout=1)
+            except IncompleteRead:
+                self.fail("回應中斷造成負載程序退出")
+        self.assertEqual(rows[0]["status"], "transport-error")

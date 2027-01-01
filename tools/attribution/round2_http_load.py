@@ -1,6 +1,7 @@
 """以固定到達率或固定併發數產生 HTTP 負載。"""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from itertools import count
 import json
 import math
@@ -30,10 +31,14 @@ def summarize(rows, duration):
     for start in range(0, duration, 60):
         end = min(start + 60, duration)
         offered = [row for row in rows if start <= row["second"] < end]
+        # 延遲依到達時窗歸組，吞吐依成功完成時間歸組。
+        drops = sum(row["status"] == "client-capacity" for row in offered)
         accepted = [row["latency_ms"] for row in offered if row["status"] == 200]
         completed = sum(row["status"] == 200 and start <= row["completed_second"] < end for row in rows)
         stats = latency(accepted) if accepted else {}
         buckets.append({"second": start, "offered": len(offered),
+                        "dispatched": len(offered) - drops, "capacity_drops": drops,
+                        "successful": len(accepted), "completed": completed,
                         "errors": len(offered) - len(accepted),
                         "completed_per_second": completed / (end - start),
                         **{key: stats.get(key) for key in ("p50_ms", "p90_ms", "p99_ms")}})
@@ -67,7 +72,7 @@ def run(url, body, *, rate, duration, parallel, timeout):
         except HTTPError as error:
             row["status"] = error.code
             error.close()
-        except (URLError, OSError) as error:
+        except (URLError, OSError, HTTPException) as error:
             row["status"] = "timeout" if isinstance(getattr(error, "reason", error), TimeoutError) else "transport-error"
         finished = monotonic()
         row["completed_second"] = finished - start
@@ -126,8 +131,9 @@ def main():
     parser.add_argument("--timeout", type=float, default=10)
     args = parser.parse_args()
     from time import time
+    body = args.body.read_bytes()
     started = time()
-    rows = run(args.url or ["http://127.0.0.1:8888/infer"], args.body.read_bytes(), rate=args.rate, duration=args.duration,
+    rows = run(args.url or ["http://127.0.0.1:8888/infer"], body, rate=args.rate, duration=args.duration,
                parallel=args.parallel, timeout=args.timeout)
     print(json.dumps({"started_unix": started, "duration_seconds": args.duration,
                       "samples": rows, "minutes": summarize(rows, args.duration)}))
