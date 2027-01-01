@@ -27,6 +27,8 @@ class JetsonHostTest(unittest.TestCase):
         self.assertEqual(args[args.index("--network") + 1], "none")
         # 冒煙測試：15 GiB 在統一記憶體上 N=8 CUDA 會 OOM，兩端同設 28 GiB 才完成。
         self.assertIn(f"SEGGPT_N8_ARENA_BYTES={28 * 1024**3}", args)
+        # Rust CLI 在 jetson feature 下預設 level 0；與 Python（ORT 預設 level 3）及正式 engine 一致。
+        self.assertIn("SEGGPT_JETSON_TRT_PROFILE=level3", args)
         self.assertEqual(jetson_host.container("cell", network="host")[
             jetson_host.container("cell", network="host").index("--network") + 1], "host")
 

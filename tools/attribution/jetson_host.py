@@ -33,7 +33,9 @@ N8_ARENA_BYTES = 28 * 1024**3
 def container(name, network="none"):
     return ["docker", "run", "--rm", "--name", name, "--device", "nvidia.com/gpu=all",
             "--network", network, "--label", "seggpt.desktop=i31",
-            "-e", f"SEGGPT_N8_ARENA_BYTES={N8_ARENA_BYTES}"]
+            "-e", f"SEGGPT_N8_ARENA_BYTES={N8_ARENA_BYTES}",
+            # Rust CLI 自建 engine 時預設 level 0；改用 level 3，與正式 engine 及 Python 一致。
+            "-e", "SEGGPT_JETSON_TRT_PROFILE=level3"]
 
 
 def gr3d(line):
