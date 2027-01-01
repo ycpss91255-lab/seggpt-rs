@@ -124,6 +124,11 @@ def event(name, **fields):
     print("I35 " + json.dumps({"event": name, "time": time(), **fields}), flush=True)
 
 
+def smaps_wait(expected):
+    if os.getenv("I46_SMAPS") == "1" and sys.stdin.readline().strip() != expected:
+        raise ValueError(f"RSS 取樣器未送出 {expected}")
+
+
 def main():
     ep, n, mode, model = sys.argv[1:]
     n = int(n)
@@ -167,6 +172,7 @@ def main():
     event("ready", parity=parity, pid=os.getpid(), ort_version=ort.__version__, ort_build_info=ort.get_build_info(),
           numpy=numpy.__version__, opencv=cv2.__version__, pillow=PIL.__version__,
           cv2_threads=cv2.getNumThreads(), affinity=sorted(os.sched_getaffinity(0)), controls=control)
+    smaps_wait("RUN")
     last_mask = None
 
     binding = session.io_binding() if control["iobinding"] else None
@@ -209,6 +215,7 @@ def main():
 
     measure(mode, infer, lambda row: event("sample", **row), begin=lambda: event("begin"))
     event("done", postprocess_parity=checked.get("postprocess"))
+    smaps_wait("EXIT")
     event("mask", sha256=hashlib.sha256((last_mask.astype("uint8") * 255).tobytes()).hexdigest())
     if profile:
         session.end_profiling()

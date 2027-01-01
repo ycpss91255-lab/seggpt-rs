@@ -46,3 +46,69 @@ def snapshot(pid, root=Path("/proc")):
     result = breakdown((proc / "smaps_rollup").read_text(),
                        (proc / "smaps").read_text(errors="replace"))
     return {"pid": pid, "time": started, "finished": time(), **result}
+
+
+def rss_kib(pid):
+    import os
+    pages = int(Path(f"/proc/{pid}/statm").read_text().split()[1])
+    return pages * os.sysconf("SC_PAGE_SIZE") // 1024
+
+
+class Sampler:
+    """只保留 idle 與最高的實測快照。statm 是讀取完整 smaps 的觸發條件。"""
+
+    def __init__(self, pid):
+        from threading import Event, Thread
+
+        self.pid = pid
+        self.idle = self.peak = self.error = None
+        self.high = -1
+        self.stop = Event()
+        self.thread = Thread(target=self.monitor)
+
+    def sample(self):
+        current = rss_kib(self.pid)
+        if current > self.high:
+            self.high = current
+            row = snapshot(self.pid)
+            if self.peak is None or row["rss_kib"] > self.peak["rss_kib"]:
+                self.peak = row
+
+    def monitor(self):
+        try:
+            while not self.stop.is_set():
+                self.sample()
+                self.stop.wait(0.01)
+        except (OSError, ValueError, IndexError) as error:
+            self.error = type(error).__name__
+
+    def close(self):
+        self.stop.set()
+        if self.thread.ident is not None:
+            self.thread.join()
+
+    def handle(self, event, pipe):
+        kind = event["event"]
+        if kind not in ("ready", "done"):
+            return
+        try:
+            if kind == "ready":
+                if event.get("pid") != self.pid or self.idle is not None:
+                    raise ValueError("ready PID 不符或重複")
+                self.idle = snapshot(self.pid)
+            else:
+                self.close()
+                if self.error is None:
+                    self.sample()
+            pipe.write("RUN\n" if kind == "ready" else "EXIT\n")
+            pipe.flush()
+            if kind == "ready":
+                self.thread.start()
+        except (OSError, ValueError, IndexError) as error:
+            self.error = type(error).__name__
+            pipe.close()
+
+    def result(self):
+        if self.error or not self.idle or not self.peak:
+            return {"error": self.error or "incomplete"}
+        return {"idle": self.idle, "peak": self.peak}

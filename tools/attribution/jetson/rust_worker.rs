@@ -30,6 +30,25 @@ fn event(name: &str, mut fields: Value) -> Result<()> {
     Ok(())
 }
 
+fn expect_smaps_token(mut input: impl io::BufRead, expected: &str) -> io::Result<()> {
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    if line.trim() != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("RSS 取樣器未送出 {expected}"),
+        ));
+    }
+    Ok(())
+}
+
+fn smaps_wait(expected: &str) -> io::Result<()> {
+    if std::env::var_os("I46_SMAPS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        expect_smaps_token(io::stdin().lock(), expected)?;
+    }
+    Ok(())
+}
+
 pub(super) fn run(args: Vec<String>) -> Result<()> {
     let [provider, prompts, mode, model] = args.as_slice() else {
         return Err("用法：--i35-worker EP N MODE MODEL".into());
@@ -103,6 +122,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         }),
     )?;
 
+    smaps_wait("RUN")?;
     let shape = [n, 3, SIDE * 2, SIDE];
     let mut last_mask = Vec::new();
     let mut infer = || -> Result<Value> {
@@ -161,6 +181,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         index += 1;
     }
     event("done", json!({}))?;
+    smaps_wait("EXIT")?;
     if let Some(output) = std::env::var_os("I35_MASK") {
         fs::write(output, &last_mask)?;
     }
@@ -168,4 +189,23 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         session.end_profiling()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expect_smaps_token;
+
+    #[test]
+    fn smaps_rejects_eof() {
+        assert!(expect_smaps_token(&b""[..], "RUN").is_err());
+    }
+
+    #[test]
+    fn smaps_requires_ordered_commands() {
+        let mut input = &b"RUN\nEXIT\n"[..];
+        expect_smaps_token(&mut input, "RUN").unwrap();
+        expect_smaps_token(&mut input, "EXIT").unwrap();
+        assert!(input.is_empty());
+        assert!(expect_smaps_token(&b"EXIT\n"[..], "RUN").is_err());
+    }
 }

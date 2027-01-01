@@ -70,4 +70,5 @@ run a2-postprocess-cached "$ends" "I35_PY_POSTPROCESS=cached"
 run cv2-one-thread "cuda:1 cuda:8" "I35_CV2_THREADS=1"
 run pinned-cpu4-7 "cuda:1 cuda:8" "" --cpuset 4-7
 run iobinding "$ends" "I35_IOBINDING=1"
+run smaps "$all" "" --smaps
 log QUEUE_DONE

@@ -40,3 +40,101 @@ class SmapsTest(unittest.TestCase):
                 (proc / "smaps").write_text(malformed)
                 with self.assertRaises(ValueError):
                     snapshot(42, Path(tmp))
+
+    def test_peak_tracks_highest_observed_snapshot_not_last(self):
+        from unittest.mock import patch
+        from tools.attribution.jetson import smaps
+        self.assertTrue(hasattr(smaps, "Sampler"))
+        sampler = smaps.Sampler(42)
+        with patch.object(smaps, "rss_kib", side_effect=[20, 40, 30, 45]), \
+                patch.object(smaps, "snapshot", side_effect=[{"rss_kib": 20}, {"rss_kib": 40},
+                                                            {"rss_kib": 35}]) as read:
+            for _ in range(4):
+                sampler.sample()
+            self.assertEqual(sampler.peak["rss_kib"], 40)
+            self.assertEqual(read.call_count, 3)
+            read.assert_called_with(42)
+
+    def test_handshake_captures_idle_and_peak_or_fails_closed(self):
+        import io
+        from unittest.mock import patch
+        from tools.attribution.jetson import smaps
+        self.assertTrue(hasattr(smaps, "Sampler"))
+        for failure in (None, PermissionError, ProcessLookupError):
+            sampler = smaps.Sampler(42)
+            pipe = io.StringIO()
+            with patch.object(smaps, "snapshot", return_value={"rss_kib": 11}), \
+                    patch.object(smaps, "rss_kib", return_value=11, side_effect=failure):
+                sampler.handle({"event": "ready", "pid": 42}, pipe)
+                self.assertEqual(pipe.getvalue(), "RUN\n")
+                sampler.handle({"event": "done"}, pipe)
+                self.assertEqual(pipe.getvalue(), "RUN\nEXIT\n")
+                sampler.close()
+                if failure:
+                    self.assertIn("error", sampler.result())
+                else:
+                    for phase in ("idle", "peak"):
+                        self.assertEqual(sampler.result()[phase]["rss_kib"], 11)
+
+    def test_worker_barrier_is_opt_in_and_rejects_eof(self):
+        import io
+        from unittest.mock import patch
+        from tools.attribution.jetson import worker
+        self.assertTrue(hasattr(worker, "smaps_wait"))
+        with patch.dict("os.environ", {}, clear=True), patch("sys.stdin", io.StringIO("RUN\nEXIT\n")):
+            worker.smaps_wait("EXIT")
+            with patch.dict("os.environ", {"I46_SMAPS": "1"}):
+                worker.smaps_wait("RUN")
+                worker.smaps_wait("EXIT")
+                with self.assertRaises(ValueError):
+                    worker.smaps_wait("EXIT")
+
+    def test_smaps_workers_wait_after_ready_and_done(self):
+        root = Path(__file__).parents[1]
+        for filename in ("worker.py", "rust_worker.rs"):
+            text = (root / filename).read_text()
+            for event, token in (("ready", "RUN"), ("done", "EXIT")):
+                self.assertIn(f'smaps_wait("{token}")', text.split(f'"{event}"')[-1])
+
+    def test_queue_runs_separate_smaps_matrix(self):
+        root = Path(__file__).parents[1]
+        self.assertIn('run smaps "$all" "" --smaps', (root / "jp7/queue.sh").read_text())
+        self.assertIn('diagnostic.add_argument("--smaps"', (root / "runner.py").read_text())
+
+    def test_runner_reads_live_worker_proc_for_both_languages(self):
+        import json
+        import subprocess
+        import sys
+        from unittest.mock import patch
+        from tools.attribution.jetson import runner
+
+        program = """import json, os, signal, sys
+signal.alarm(10)
+assert os.environ["I46_SMAPS"] == "1"
+def event(name):
+    print("I35 " + json.dumps(dict(event=name, pid=os.getpid())), flush=True)
+event("ready")
+assert input() == "RUN"
+event("begin")
+buffer = bytearray(3 * 1024 * 1024)
+event("sample")
+event("done")
+assert input() == "EXIT"
+"""
+        popen = subprocess.Popen
+        def fake_worker(command, **kwargs):
+            return popen([sys.executable, "-c", program], **kwargs)
+
+        with TemporaryDirectory() as tmp, patch.object(runner, "telemetry"), \
+                patch.object(runner, "host_check", return_value={"flagged": False}), \
+                patch.object(runner.subprocess, "Popen", side_effect=fake_worker):
+            for language in ("python", "rust"):
+                dest = Path(tmp) / language
+                step = ("cuda", 1, "cold", 1, language)
+                status = runner.execute(step, dest, Path(__file__), "unused", smaps=True)
+                self.assertEqual(status, "complete", (dest / "stderr.log").read_text())
+                data = json.loads((dest / "result.json").read_text())
+                for stage in ("idle", "peak"):
+                    snap = data["smaps"][stage]
+                    self.assertEqual(snap["pid"], data["events"][0]["pid"])
+                    self.assertGreater(snap["rss_kib"], 0)

@@ -10,6 +10,7 @@ from threading import Event, Thread
 from time import monotonic, sleep, time, time_ns
 
 from tools.attribution.cpu_usage import process_tree_ticks
+from tools.attribution.jetson.smaps import Sampler
 from tools.attribution.jetson.protocol import pair_count, plan
 
 UTMP = Path("/host/utmp")
@@ -148,7 +149,7 @@ def telemetry(stop, output, worker=lambda: None, collected=None):
         stop.wait(0.5)
 
 
-def execute(step, destination, model, rust, affinity=None):
+def execute(step, destination, model, rust, affinity=None, smaps=False):
     ep, n, mode, _, language = step
     destination.mkdir(parents=True, exist_ok=True)
     if not model.is_file():
@@ -157,6 +158,9 @@ def execute(step, destination, model, rust, affinity=None):
         command = ([sys.executable, "-m", "tools.attribution.jetson.worker"] if language == "python"
                    else [str(rust), "--i35-worker"])
         env = os.environ.copy()
+        env.pop("I46_SMAPS", None)
+        if smaps:
+            env["I46_SMAPS"] = "1"
         if mode == "smoke":
             env.update(I35_MASK=str(destination / "mask.u8"), I35_PROFILE=str(destination / "ort"))
         actual_mode = "cold" if mode == "smoke" else mode
@@ -169,20 +173,28 @@ def execute(step, destination, model, rust, affinity=None):
             thread = Thread(target=telemetry, args=(stop, signals, lambda: pid.get("worker"), collected))
             thread.start()
             events = []
+            sampler = None
             try:
                 started = time()
                 pin = (lambda: os.sched_setaffinity(0, affinity)) if affinity else None
                 with subprocess.Popen([*command, ep, str(n), actual_mode, str(model)],
+                                      stdin=subprocess.PIPE if smaps else None,
                                       stdout=subprocess.PIPE, stderr=errors, text=True, env=env,
                                       preexec_fn=pin) as worker:
                     pid["worker"] = worker.pid
+                    if smaps:
+                        sampler = Sampler(worker.pid)
                     for line in worker.stdout:
                         if line.startswith("I35 "):
                             events.append(json.loads(line[4:]))
+                            if sampler:
+                                sampler.handle(events[-1], worker.stdin)
                         else:
                             errors.write(line)
                     exit_code = worker.wait()
             finally:
+                if sampler:
+                    sampler.close()
                 stop.set()
                 thread.join()
         during = [row for row in collected if row.get("worker_ticks") is not None]
@@ -191,6 +203,10 @@ def execute(step, destination, model, rust, affinity=None):
                   "affinity": sorted(affinity) if affinity else None,
                   "host_check": host_check(during, ticks_per_second=os.sysconf("SC_CLK_TCK"),
                                            own_user=os.environ.get("SEGGPT_HOST_USER", ""))}
+        if sampler:
+            result["smaps"] = sampler.result()
+            if "error" in result["smaps"]:
+                result["status"] = "failed"
     result["step"] = step
     temporary = destination / "result.tmp"
     temporary.write_text(json.dumps(result, ensure_ascii=False) + "\n")
@@ -200,12 +216,12 @@ def execute(step, destination, model, rust, affinity=None):
     return result["status"]
 
 
-def run_step(step, destination, model, rust, affinity=None):
+def run_step(step, destination, model, rust, affinity=None, smaps=False):
     """被標記（外部負載或他人登入）的程序移到 attempts 後重跑，最多 RETRIES 次；保留最後一次。"""
     for attempt in range(RETRIES + 1):
         if attempt:
             sleep(60)
-        status = execute(step, destination, model, rust, affinity)
+        status = execute(step, destination, model, rust, affinity, smaps)
         if status != "flagged" or attempt == RETRIES:
             return status
         archive = destination.parent / "attempts" / f"{destination.name}-flagged-{attempt + 1}"
@@ -230,7 +246,9 @@ def main():
     parser.add_argument("--mode", choices=("warm", "cold", "sustain"), action="append")
     parser.add_argument("--warm-pairs", type=pair_count, default=4)
     parser.add_argument("--cold-pairs", type=pair_count, default=6)
-    parser.add_argument("--smoke", action="store_true")
+    diagnostic = parser.add_mutually_exclusive_group()
+    diagnostic.add_argument("--smoke", action="store_true")
+    diagnostic.add_argument("--smaps", action="store_true", help="獨立量測 idle 與觀測峰值 RSS 分類")
     parser.add_argument("--clocks", type=Path)
     parser.add_argument("--cpuset", type=cpuset, help="兩端 worker 綁定的核心，例如 4-7（核心綁定對照）")
     args = parser.parse_args()
@@ -248,10 +266,14 @@ def main():
             name = f"{ep}-n{n}-{mode}-{pair}-{language}"
             destination = args.output / name
             done = destination / "result.json"
-            if done.is_file() and json.loads(done.read_text()).get("status") == "complete":
-                print(f"{name} skip", flush=True)
-                continue
-            status = run_step((ep, n, mode, pair, language), destination, model, args.rust, args.cpuset)
+            if done.is_file():
+                previous = json.loads(done.read_text())
+                if previous.get("status") == "complete":
+                    if args.smaps != ("smaps" in previous):
+                        parser.error("smaps 與基準量測須分開輸出")
+                    print(f"{name} skip", flush=True)
+                    continue
+            status = run_step((ep, n, mode, pair, language), destination, model, args.rust, args.cpuset, args.smaps)
             print(f"{name} {status}", flush=True)
     finally:
         if args.clocks:
