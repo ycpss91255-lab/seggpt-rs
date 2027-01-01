@@ -8,6 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod counts;
 #[path = "effective.rs"]
 mod effective;
+#[path = "../dgx/fast.rs"]
+mod fast;
 
 fn event(name: &str, mut fields: Value) -> Result<()> {
     if matches!(name, "stage" | "ready" | "done") {
@@ -123,6 +125,37 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     }
     let mut session = builder.commit_from_file(model)?;
     stage("session")?;
+    let pre = std::env::var("I48_PREPROCESS").as_deref() == Ok("preallocated");
+    let post_fast = std::env::var("I48_POSTPROCESS").as_deref() == Ok("fast");
+    let prepare = if pre { fast::prepare } else { Prepared::new };
+    let width = case.target.width() as usize;
+    let height = case.target.height() as usize;
+    let finish = |pred: &[f32]| {
+        if post_fast {
+            fast::finish(pred, width, height)
+        } else {
+            postprocess(pred, SIDE, SIDE, width, height)
+        }
+    };
+    if pre || post_fast {
+        let baseline = Prepared::new(&case);
+        if pre && !fast::identical(&baseline, &prepare(&case)) {
+            return Err("前處理與基準不符".into());
+        }
+        if post_fast {
+            // 用實際影像的正規化通道驗證，避免提前執行 session。
+            let pred: Vec<_> = baseline
+                .images
+                .chunks_exact(2 * SIDE * SIDE)
+                .take(3)
+                .flat_map(|pair| &pair[SIDE * SIDE..])
+                .copied()
+                .collect();
+            if finish(&pred) != postprocess(&pred, SIDE, SIDE, width, height) {
+                return Err("後處理與基準不符".into());
+            }
+        }
+    }
     MemoryExperiment::Trim.after_load()?;
     let mut ready = json!({"pid": std::process::id()});
     if audit {
@@ -142,7 +175,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         drop(std::mem::take(&mut last_mask));
         let fault_start = faults();
         let start = Instant::now();
-        let prepared = Prepared::new(&case);
+        let prepared = prepare(&case);
         let images = TensorRef::from_array_view((shape, prepared.images.as_slice()))?;
         let masks = TensorRef::from_array_view((shape, prepared.labels.as_slice()))?;
         let fault_run = faults();
@@ -154,13 +187,7 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
         }
         let fault_post = faults();
         let post = Instant::now();
-        last_mask = postprocess(
-            pred,
-            SIDE,
-            SIDE,
-            case.target.width() as usize,
-            case.target.height() as usize,
-        );
+        last_mask = finish(pred);
         let done = Instant::now();
         let fault_done = faults();
         if keep_prediction {
