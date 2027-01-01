@@ -1,0 +1,70 @@
+import unittest
+
+from tools.attribution.dgx import summary
+
+
+def process(offset, language="python", pair=1, mode="warm", **cell):
+    events = [{"event": "ready", "time": 2.0, "VmRSS": 1000}, {"event": "begin", "time": 3.0}]
+    for index in range(4):
+        events.append({"event": "sample", "time": 4.0 + index, "preprocess_ms": 10 + offset,
+                       "session_ms": 100 + index, "postprocess_ms": 1, "minor_faults": [5, 6, 7]})
+    events += [{"event": "done", "time": 8.0, "VmHWM": 2000}]
+    return {"status": "complete", "started": 1.0, "events": events, "cell": {
+        "suite": "timing", "ep": "cuda", "n": 1, "mode": mode, "variant": "", "pair": pair,
+        "language": language, **cell}}
+
+
+GPU = [{"time": t / 5, "power_w": 50.0, "sm_mhz": 2400, "temperature_c": 60} for t in range(60)]
+
+
+class SummaryTest(unittest.TestCase):
+    def test_process_metrics_cover_phases_memory_startup_and_energy(self):
+        row = summary.metrics(process(0), GPU, [], set())
+        self.assertEqual(row["preprocess_ms.p50"], 10)
+        self.assertEqual(row["session_ms.p50"], 101.5)
+        self.assertEqual(row["end_to_end_ms.p50"], 112.5)
+        self.assertEqual(row["outside_session_ms.p50"], 11)
+        self.assertEqual((row["ready_ms"], row["idle_rss_kib"], row["peak_rss_kib"]), (1000, 1000, 2000))
+        self.assertAlmostEqual(row["joules_per_inference"], 50 * 5 / 4)
+        self.assertEqual(row["minor_faults.session"], 6)
+        self.assertEqual(row["sm_mhz.median"], 2400)
+
+    def test_cold_process_reports_first_inference_without_an_energy_claim(self):
+        row = summary.metrics(process(0, mode="cold"), GPU, [], set())
+        self.assertEqual(row["first_ms"], 111)
+        self.assertEqual(row["startup_to_first_ms"], 3000)
+        self.assertNotIn("joules_per_inference", row)
+
+    def test_interval_uses_student_t_for_up_to_ten_pairs(self):
+        result = summary.interval([1.0, 2.0, 3.0])
+        self.assertEqual(result["mean"], 2)
+        self.assertAlmostEqual(result["ci95"][0], 2 - 4.302653 / 3**0.5)
+        self.assertAlmostEqual(summary.interval([0.0, 2.0] * 5)["ci95"][1],
+                               1 + 2.262157 * (10 / 9)**0.5 / 10**0.5)
+        self.assertIsNone(summary.interval([1.0])["ci95"])
+
+    def test_pairs_are_matched_by_round_and_ignore_missing_partners(self):
+        runs = [(process(0, pair=1)["cell"], {"x": 10}), (process(0, "rust", 1)["cell"], {"x": 7}),
+                (process(0, pair=2)["cell"], {"x": 20}), (process(0, "rust", 2)["cell"], {"x": 15}),
+                (process(0, pair=3)["cell"], {"x": 99})]
+        result = summary.paired(runs)["timing/cuda/n1/warm"]["x"]
+        self.assertEqual((result["python"], result["rust"]), ([10, 20], [7, 15]))
+        self.assertEqual(result["difference"]["mean"], -4)
+        self.assertAlmostEqual(result["percent"]["mean"], (-30 - 25) / 2)
+
+    def test_ablation_splits_allocator_implementation_and_remaining_difference(self):
+        values = {"baseline": 10, "allocator": 8, "preallocated": 7, "blob": 6,
+                  "allocator-preallocated": 5, "allocator-blob": 4, "rust": 3}
+        self.assertEqual(summary.decompose(values, "blob"), {
+            "allocator_ms": 2, "implementation_ms": 4, "remaining_ms": 1, "total_ms": 7})
+
+    def test_sustained_drift_compares_the_first_and_last_windows(self):
+        events = [{"event": "begin", "time": 0}]
+        events += [{"event": "sample", "time": t, "preprocess_ms": 1, "session_ms": 100 + t / 10,
+                    "postprocess_ms": 0} for t in range(1, 601)]
+        events += [{"event": "done", "time": 600}]
+        result = summary.drift({"events": events}, [{"time": t, "sm_mhz": 2000 - t, "temperature_c": 50}
+                                                    for t in range(601)])
+        self.assertAlmostEqual(result["first"]["end_to_end_ms.p50"], 107.05)
+        self.assertAlmostEqual(result["last"]["end_to_end_ms.p50"], 155)
+        self.assertEqual(result["last"]["sm_mhz.median"], 1460)
