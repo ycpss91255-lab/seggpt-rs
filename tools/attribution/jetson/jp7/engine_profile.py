@@ -4,9 +4,12 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
 
+from tools.attribution.jetson.context import engine
 from tools.attribution.jetson.runner import sha256
 
 
@@ -108,10 +111,39 @@ def cached(link, out):
         profile(source, out, signature)
 
 
+def build_trial(model, out, method):
+    out.mkdir(parents=True, exist_ok=True)
+    signature = [method, sha256(model), 3, 2, *TIMING]
+    log = out / "build.log"
+    if complete(out, signature) and log.is_file() and log.stat().st_size:
+        return
+    (out / "result.json").unlink(missing_ok=True)
+    with TemporaryDirectory(dir=out) as tmp:
+        directory = Path(tmp)
+        if method == "ort":
+            cmd = [sys.executable, "-m", "tools.attribution.jetson.context", "1", str(directory),
+                   str(directory / "wrapped"), "--build", str(model), "--builder-level", "3",
+                   "--workspace-gib", "2"]
+        else:
+            cmd = [TRT, f"--onnx={model}", "--builderOptimizationLevel=3", "--noTF32",
+                   "--memPoolSize=workspace:2048M", "--skipInference",
+                   f"--saveEngine={directory / 'trial.engine'}"]
+        with log.open("w") as stream:
+            start = monotonic()
+            subprocess.run(cmd, stdout=stream, stderr=subprocess.STDOUT, check=True)
+            elapsed = monotonic() - start
+        profile(engine(directory), out, signature, builder=method, builder_level=3,
+                workspace_gib=2, build_seconds=elapsed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--builder", choices=("ort", "trtexec"))
     args = parser.parse_args()
+    if args.builder:
+        build_trial(Path("/ws/output/onnx/seggpt_n1.onnx"), args.output, args.builder)
+        return
     cached(Path("/ws/cache/models/engine_n1.engine"), args.output)
 
 

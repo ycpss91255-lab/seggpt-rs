@@ -52,6 +52,11 @@ engine_task() {
   }
 }
 engine_task trtexec-ort-n1
+for builder in ort trtexec; do
+  for trial in 1 2 3; do
+    engine_task "trt-n1-variation/$builder-$trial" --builder "$builder"
+  done
+done
 
 # TensorRT N=8：同一 level 3，只改 workspace 上限（2／8／16 GiB、不設上限）；保留完整 verbose log。
 for w in 2 8 16 0; do

@@ -54,3 +54,41 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
         self.assertEqual(json.loads((out / "result.json").read_text())["sha256"], runner.sha256(source))
         self.assertTrue(link.is_symlink())
+
+    def test_build_isolation_cleanup_and_resume(self):
+        self.assertTrue(hasattr(self.engine, "build_trial"))
+        model = self.root / "model.onnx"
+        model.write_bytes(b"model")
+        dirs = set()
+        def build(cmd, **kwargs):
+            kwargs["stdout"].write("build")
+            if "--noTF32" in cmd:
+                self.assertIn("--skipInference", cmd)
+                self.assertIn("--memPoolSize=workspace:2048M", cmd)
+                target = Path(next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--saveEngine=")))
+            else:
+                self.assertIn("--workspace-gib", cmd)
+                self.assertIn("--builder-level", cmd)
+                target = Path(cmd[cmd.index("1") + 1]) / "ort.engine"
+                target.parent.mkdir(exist_ok=True)
+            dirs.add(target.parent)
+            target.write_bytes(b"engine")
+        def measure(cmd, log):
+            log.write_text("timing")
+            (log.parent / "profile.json").write_text("[{}]")
+            return dict(iterations=10, gpu_compute_median_ms=600, clocks=[[1, 2, 3]])
+        with patch.object(self.engine.subprocess, "run", side_effect=build) as run, \
+                patch.object(self.engine, "measure", side_effect=measure):
+            for method in ("ort", "trtexec"):
+                for i in range(3):
+                    out = self.root / method / str(i)
+                    for _ in range(2):
+                        self.engine.build_trial(model, out, method)
+                    self.assertGreaterEqual(json.loads((out / "result.json").read_text())["build_seconds"], 0)
+            self.assertEqual(run.call_count, 6)
+            self.assertEqual(len(dirs), 6)
+            with patch.object(self.engine, "measure", side_effect=ValueError):
+                with self.assertRaises(ValueError):
+                    self.engine.build_trial(model, self.root / "failed", "ort")
+            self.assertFalse((self.root / "failed/result.json").exists())
+            self.assertFalse(list(self.root.rglob("*.engine")))
