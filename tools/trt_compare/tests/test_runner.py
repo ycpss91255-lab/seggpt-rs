@@ -13,6 +13,9 @@ FAKE_DOCKER = """#!/usr/bin/env python3
 import json, pathlib, sys
 argv = sys.argv[1:]
 here = pathlib.Path(__file__).parent
+if argv[0] == "image":
+    print("sha256:" + argv[-1])
+    sys.exit()
 with open(here / "calls.jsonl", "a") as calls:
     calls.write(json.dumps({"argv": argv, "owner": (here / "measure.owner").read_text()}) + "\\n")
 print("Engine built in 1.5 sec.")
@@ -70,6 +73,11 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(samples)
         self.assertLessEqual({"time", "tegrastats", "gpu_hz", "cooling", "mem_available_kib"},
                              set(samples[0]))
+
+    def test_local_image_is_identified_by_its_content(self):
+        runner.run_round(self.config, [("build", 1, 1, "trt10")], 60)
+        result = self.result("build-n1-r1-trt10")
+        self.assertEqual(result["image_id"], "sha256:" + result["image"])
 
     def test_completed_cell_is_not_repeated(self):
         for _ in range(2):

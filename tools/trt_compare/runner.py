@@ -141,6 +141,11 @@ def built_engine_bytes(path, step, code, started):
     return stat.st_size if stat.st_mtime > started else None
 
 
+def image_id(config, image):
+    return subprocess.run([config.docker, "image", "inspect", "--format", "{{.Id}}", image],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
 def run_cell(config, step):
     kind, n, repeat, version = step
     cell = config.raw / f"{kind}-n{n}-r{repeat}-{version}"
@@ -160,7 +165,8 @@ def run_cell(config, step):
         finished = time()
     engine = config.engine / engine_name(step)
     result = {
-        "step": step, "image": IMAGES[version], "arguments": args,
+        "step": step, "image": IMAGES[version],
+        "image_id": image_id(config, IMAGES[version]), "arguments": args,
         "status": "complete" if code == 0 else "failed", "exit_code": code,
         "started": started, "finished": finished, "before": before, "after": environment(),
         "engine_bytes": built_engine_bytes(engine, step, code, started),
