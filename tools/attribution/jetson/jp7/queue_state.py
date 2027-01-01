@@ -1,5 +1,7 @@
 """JP7 佇列的建置、冒煙與續跑狀態。"""
 from datetime import datetime, timezone
+import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -60,6 +62,25 @@ def prepare(repo, ws, output):
     publish(marker, revision)
 
 
+def b1(repo, ws, output, image, groups, args, name, control):
+    revision = head(repo)
+    release = ws / "cache/target-round2/release"
+    if not matches(output / "build.done", revision) or not built(release, revision):
+        raise RuntimeError("B1 執行檔版本不符")
+    digest = hashlib.sha256((release / "seggpt_rs").read_bytes()).hexdigest()
+    common = [revision, digest, image, groups, args]
+    if name == "prewarm" and not matches(output / "main-ref/signature", json.dumps(common + [""])):
+        raise RuntimeError("B1 基準組與對照組設定不符")
+    directory = output / name
+    signature = json.dumps(common + [control])
+    if directory.exists() and not matches(directory / "signature", signature):
+        archive = output / "b1-archive"
+        archive.mkdir(exist_ok=True)
+        directory.rename(archive / (name + datetime.now(timezone.utc).strftime("-%Y%m%dT%H%M%S.%fZ")))
+    directory.mkdir(exist_ok=True)
+    publish(directory / "signature", signature)
+
+
 STAGES = (
     ("a1-m3", "a1-m3"),
     ("a6", "a6"),
@@ -95,6 +116,8 @@ def round2(repo, output):
 if __name__ == "__main__":
     if sys.argv[1] == "prepare":
         prepare(Path.cwd(), Path(sys.argv[2]), Path(sys.argv[3]))
+    elif sys.argv[1] == "b1":
+        b1(Path.cwd(), Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])
     elif sys.argv[1] == "round2":
         round2(Path.cwd(), Path(sys.argv[2]))
     else:

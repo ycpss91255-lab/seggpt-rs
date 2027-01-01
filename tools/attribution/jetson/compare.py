@@ -19,6 +19,7 @@ from tools.attribution.jetson.summary import critical_value, interval
 
 CONTROLS = ("a2-preallocated", "a2-postprocess-cached", "cv2-one-thread",
             "pinned-cpu4-7", "iobinding")
+BASELINES = {**dict.fromkeys(CONTROLS, "main"), "prewarm": "main-ref"}
 LANGUAGES = ("python", "rust")
 METRICS = PHASES + ("end_to_end_ms",)
 
@@ -104,7 +105,7 @@ def read_group(directory):
     return cells
 
 
-def compare_cell(control, baseline):
+def compare_cell(control, baseline, reference="main"):
     metrics = {}
     for key in METRICS:
         def values(side):
@@ -112,12 +113,15 @@ def compare_cell(control, baseline):
 
         current = {lang: values(control[lang]) for lang in LANGUAGES}
         python, rust = current["python"], current["rust"]
+        changes = {}
+        for lang in LANGUAGES:
+            change = welch(list(current[lang].values()), list(values(baseline.get(lang, {})).values()))
+            if reference != "main":
+                change["reference_count"] = change.pop("main_count")
+            changes[lang] = change
         metrics[key] = {
             "paired_rust_minus_python": interval([rust[p] - python[p] for p in rust.keys() & python.keys()]),
-            "welch_control_minus_main": {
-                lang: welch(list(current[lang].values()), list(values(baseline.get(lang, {})).values()))
-                for lang in LANGUAGES
-            },
+            ("welch_control_minus_main" if reference == "main" else "welch_control_minus_reference"): changes,
         }
     return metrics
 
@@ -135,18 +139,19 @@ def markdown(report):
         "# 程序 p50 差異（ms）", "",
         "列出均值差與 95% CI。組內依對號配對。跨組為不同程序，使用非配對 Welch 區間，"
         "各端使用全部完成程序。正值表示較慢，— 表示資料不足。", "",
-        "| 對照組 | 格 | 指標 | 對數 | Rust − Python | Python 程序數（對照／main） | Python 對照 − main "
-        "| Rust 程序數（對照／main） | Rust 對照 − main |",
-        "|---|---|---|---:|---|---:|---|---:|---|",
+        "| 對照組 | 基準組 | 格 | 指標 | 對數 | Rust − Python | Python 程序數（對照／基準） | Python 對照 − 基準 "
+        "| Rust 程序數（對照／基準） | Rust 對照 − 基準 |",
+        "|---|---|---|---|---:|---|---:|---|---:|---|",
     ]
     for group, cells in report["controls"].items():
         for cell, metrics in cells.items():
             for metric, item in metrics.items():
                 paired = item["paired_rust_minus_python"]
-                row = [group, cell, metric, str(paired["count"]), estimate(paired)]
+                row = [group, report["baselines"][group], cell, metric, str(paired["count"]), estimate(paired)]
                 for lang in LANGUAGES:
-                    change = item["welch_control_minus_main"][lang]
-                    row.extend([f'{change["control_count"]}／{change["main_count"]}', estimate(change)])
+                    change = item.get("welch_control_minus_main", item.get("welch_control_minus_reference"))[lang]
+                    count = change.get("main_count", change.get("reference_count"))
+                    row.extend([f'{change["control_count"]}／{count}', estimate(change)])
                 lines.append("| " + " | ".join(row) + " |")
     lines.extend(["", "## 逐筆前處理與推論前 CPU 頻率", "",
                   "缺頻率與缺原始樣本分列筆數，不納入 p50。", "",
@@ -166,18 +171,22 @@ def markdown(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, nargs="?", default=Path("output/i46-v2"))
-    root = parser.parse_args(argv).root
-    report = {"controls": {}, "frequency": {}, "welch_design": "independent_unpaired"}
-    baseline = read_group(root / "main")
-    for group in ("main", *CONTROLS):
-        cells = baseline if group == "main" else read_group(root / group)
+    parser.add_argument("--control", choices=BASELINES, action="append")
+    args = parser.parse_args(argv)
+    root = args.root
+    selected = args.control or [*CONTROLS, *(["prewarm"] if (root / "prewarm").exists() else [])]
+    baselines = {group: BASELINES[group] for group in selected}
+    report = {"controls": {}, "frequency": {}, "baselines": baselines, "welch_design": "independent_unpaired"}
+    groups = {name: read_group(root / name) for name in dict.fromkeys([*baselines.values(), *selected])}
+    for group, cells in groups.items():
         report["frequency"][group] = {
             cell: {lang: frequency(root / group, cell, lang, sides[lang]) for lang in LANGUAGES}
             for cell, sides in cells.items()
         }
-        if group != "main":
+        if group in baselines:
+            reference = baselines[group]
             report["controls"][group] = {
-                cell: compare_cell(sides, baseline.get(cell, {})) for cell, sides in cells.items()
+                cell: compare_cell(sides, groups[reference].get(cell, {}), reference) for cell, sides in cells.items()
             }
     (root / "compare.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     (root / "compare.md").write_text(markdown(report))

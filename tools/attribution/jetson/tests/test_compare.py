@@ -85,3 +85,19 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(bins["rust"]["bins"][0], dict(khz=1000, count=2, p50_ms=5))
             self.assertEqual(bins["rust"]["missing_khz"], 2)
             self.assertEqual(report["frequency"]["main"]["tensorrt-n8-cold"]["rust"]["missing_samples"], 3)
+
+    def test_prewarm_uses_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for group, ms in (("main-ref", 2), ("prewarm", 5)):
+                (root / group).mkdir()
+                row = dict(status="complete", step=["cuda", 1, "cold", 1, "python"],
+                           inferences=1, latency_ms={key: {"p50": ms} for key in compare.METRICS})
+                (root / group / "summary.json").write_text(json.dumps(dict(runs=[row])))
+            self.assertTrue(hasattr(compare, "BASELINES"))
+            compare.main([tmp, "--control", "prewarm"])
+            report = json.loads((root / "compare.json").read_text())
+            self.assertEqual(report["baselines"], {"prewarm": "main-ref"})
+            data = report["controls"]["prewarm"]["cuda-n1-cold"]["session_ms"]
+            self.assertEqual(data["welch_control_minus_reference"]["python"]["mean"], 3)
+            self.assertIn("main-ref", (root / "compare.md").read_text())

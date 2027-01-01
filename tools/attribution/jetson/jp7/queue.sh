@@ -24,6 +24,25 @@ queue_state() {
 queue_state prepare "$ws" "$v2" || { log "build or smoke failed"; exit 1; }
 log "build and smoke ready $(cat "$v2/build.done")"
 
+run() {  # run NAME GROUPS CONTROL_ENV [runner 參數...]
+  local name=$1 groups=$2 control=$3; shift 3
+  local args=("$@")
+  local last image
+  if [[ $name == main-ref || $name == prewarm ]]; then
+    image=$(docker image inspect --format '{{.Id}}' "$img") || exit 1
+    queue_state b1 "$ws" "$v2" "$image" "$groups" "${args[*]}" "$name" "$control" || exit 1
+  fi
+  last=$(tail -n 1 "$v2/$name/matrix.log" 2>/dev/null)
+  [[ $last == *" MATRIX_DONE ${args[*]}" ]] && return 0
+  SEGGPT_GROUPS=$groups SEGGPT_CONTROL_ENV=$control "$here/matrix.sh" "$v2/$name" "${args[@]}" || {
+    log "matrix $name failed"; exit 1
+  }
+  log "matrix $name done"
+}
+baseline=(--mode warm --mode cold --warm-pairs 6 --cold-pairs 6)
+run main-ref "cuda:1 cuda:8" "" "${baseline[@]}"
+run prewarm "cuda:1 cuda:8" "I35_CPU_PREWARM_MS=50" "${baseline[@]}"
+
 # TensorRT N=8：同一 level 3，只改 workspace 上限（2／8／16 GiB、不設上限）；保留完整 verbose log。
 for w in 2 8 16 0; do
   d=$v2/trt-n8-workspace/ws$w; [ -f "$d/exit" ] && continue; mkdir -p "$d"
@@ -52,18 +71,6 @@ if [ ! -f "$d/exit" ]; then
   log "trtexec n1 exit=$(cat "$d/exit")"
 fi
 
-run() {  # run NAME GROUPS CONTROL_ENV [runner 參數...]
-  local name=$1 groups=$2 control=$3; shift 3
-  local args=("$@")
-  local last
-  last=$(tail -n 1 "$v2/$name/matrix.log" 2>/dev/null)
-  [[ $last == *" MATRIX_DONE ${args[*]}" ]] && return 0
-  SEGGPT_GROUPS=$groups SEGGPT_CONTROL_ENV=$control "$here/matrix.sh" "$v2/$name" "${args[@]}" || {
-    log "matrix $name failed"; exit 1
-  }
-  log "matrix $name done"
-}
-baseline=(--mode warm --mode cold --warm-pairs 6 --cold-pairs 6)
 run main "$all" "" "${baseline[@]}"
 run a2-preallocated "$all" "I35_PY_PREPROCESS=preallocated" "${baseline[@]}"
 run a2-postprocess-cached "$ends" "I35_PY_POSTPROCESS=cached" "${baseline[@]}"

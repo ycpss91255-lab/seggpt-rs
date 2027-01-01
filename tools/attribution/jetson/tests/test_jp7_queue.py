@@ -157,3 +157,22 @@ class QueueTest(unittest.TestCase):
         self.assertLess(matrix.index('exit "$rc"'), matrix.index('log "MATRIX_DONE'))
         self.assertIn('"${args[@]}" ||', queue)
         self.assertIn("exit 1", queue.split('"${args[@]}" ||')[1].split('log "matrix $name done"')[0])
+
+    def test_b1_matched_workers_and_order(self):
+        from tools.attribution.jetson.jp7 import queue_state
+        queue = (JP7 / "queue.sh").read_text()
+        self.assertIn('run main-ref "cuda:1 cuda:8" "" "${baseline[@]}"', queue)
+        self.assertIn('run prewarm "cuda:1 cuda:8" "I35_CPU_PREWARM_MS=50" "${baseline[@]}"', queue)
+        self.assertLess(queue.index("run main-ref"), queue.index("run prewarm"))
+        self.assertLess(queue.index("run prewarm"), queue.index("run smaps"))
+        self.prepare()
+        worker = self.ws / "cache/target-round2/release/seggpt_rs"
+        with patch.object(queue_state, "head", return_value=self.revision):
+            args = (self.repo, self.ws, self.v2, "image", "cuda:1 cuda:8", "--mode warm")
+            queue_state.b1(*args, "main-ref", "")
+            queue_state.b1(*args, "prewarm", "I35_CPU_PREWARM_MS=50")
+            worker.write_bytes(b"changed")
+            with self.assertRaises(RuntimeError):
+                queue_state.b1(*args, "prewarm", "I35_CPU_PREWARM_MS=50")
+            queue_state.b1(*args, "main-ref", "")
+            self.assertTrue(list((self.v2 / "b1-archive").iterdir()))
