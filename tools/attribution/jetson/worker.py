@@ -96,7 +96,7 @@ def event(name, **fields):
     print("I35 " + json.dumps({"event": name, "time": time(), **fields}), flush=True)
 
 
-def main():
+def main(prepare=lambda common: None):
     ep, n, mode, model = sys.argv[1:]
     n = int(n)
 
@@ -114,6 +114,7 @@ def main():
     stage("cv2")
     from tools.onnx_export import common
 
+    prepare(common)
     case = common.cases()[0]
     images = common.load({**case, "refs": [case["refs"][0]] * n})
     stage("decode")

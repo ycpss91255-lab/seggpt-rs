@@ -1,0 +1,44 @@
+import importlib.util
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from tools.attribution.dgx import worker
+
+
+class WorkerVariantTest(unittest.TestCase):
+    def test_each_switch_replaces_only_its_own_stage(self):
+        for environ, changed in (({}, set()), ({"I48_PREPROCESS": "preallocated"}, {"inputs"}),
+                                 ({"I48_POSTPROCESS": "fast"}, {"postprocess"}),
+                                 ({"I48_PREPROCESS": "blob", "I48_POSTPROCESS": "fast"}, {"inputs", "postprocess"})):
+            common = SimpleNamespace(inputs="baseline", postprocess="baseline")
+            worker.install(common, environ, lambda _, name: name, lambda _: "fast")
+            self.assertEqual({key for key, value in vars(common).items() if value != "baseline"}, changed)
+
+    def test_opencv_is_replaced_by_an_empty_module_only_when_requested(self):
+        with patch.dict(sys.modules):
+            sys.modules.pop("cv2", None)
+            worker.stub_opencv({})
+            self.assertNotIn("cv2", sys.modules)
+            worker.stub_opencv({"I48_STUB_CV2": "1"})
+            self.assertFalse(hasattr(sys.modules["cv2"], "resize"))
+
+    @unittest.skipUnless(importlib.util.find_spec("cv2"), "需要量測容器的 NumPy 與 OpenCV")
+    def test_replayed_tensors_match_the_original_inputs(self):
+        import numpy as np
+
+        images = [np.zeros((2, 3, 3), np.uint8)] * 3
+        made = {"images": np.ones((1, 2), np.float32), "masks": np.zeros((1, 2), np.float32)}
+        common = SimpleNamespace(load=None, inputs=None)
+        with TemporaryDirectory() as root:
+            for key, value in {**made, "target": images[0]}.items():
+                np.save(Path(root) / f"{key}.npy", value)
+            worker.replay(common, Path(root))
+            target, refs, masks = common.load({})
+        actual = common.inputs(target, refs, masks)
+        self.assertEqual(target.shape, (2, 3, 3))
+        self.assertEqual({key: value.tobytes() for key, value in actual.items()},
+                         {key: value.tobytes() for key, value in made.items()})
