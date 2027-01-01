@@ -9,7 +9,7 @@
 - 暖機格先跑 5 次不計，再記錄 100 筆，分前處理、session、後處理。冷啟動使用新程序，兩端都先解碼輸入，再建立 session 與執行 `malloc_trim(0)`。
 - 每對程序的先後順序依輪次交換，佇列逐輪走完整個矩陣。95% 信賴區間以程序配對差計算。
 - 每格開始前等待整機 CPU 忙碌低於 5% 且 GPU 使用率為 0。`nvidia-smi` 與 `/proc` 每 200 ms 取樣一次。
-- J/inference 由 `nvidia-smi` 的 `power.draw` 積分，不是整機功耗。
+- J/inference 由 `nvidia-smi` 的 `power.draw` 積分，只含 GPU，不可用來比較語言。
 - 不鎖 GPU 時脈，也不清除檔案快取。每格以 `mincore` 記錄模型檔的快取駐留頁數。
 - N=8 的 CUDA arena 上限兩端都是 24 GiB，產品預設的 15 GiB 在此平台無法完成推論。
 
@@ -42,6 +42,7 @@ HTTP 量測另外需要 `instance_n{1,2}.onnx` 與 `instance_n{1,2}_ctx.onnx`，
 
 ```sh
 BIN=/ws/cache/target/release
+# 第二輪
 run python3 -m tools.attribution.dgx.runner /ws/output/raw /ws/models $BIN/seggpt_rs \
   timing ablation faults audit sustain cpu
 run python3 -m tools.attribution.dgx.http_runner /ws/output/raw /ws/models $BIN /ws/data/testset
@@ -50,6 +51,34 @@ run python3 -m tools.attribution.dgx.public_data /ws/output/raw /ws/output/publi
 ```
 
 中斷後以相同指令續跑，已完成的格會略過，失敗的格會保留為 `.attempt-N`。
+
+## 第三輪
+
+三種 GPU 後端為 CUDA、CUDA TF32 與 TensorRT。三個版本為 Python 原版、Python 最佳化版（預先配置前處理緩衝區、加速後處理）與 Rust。下表除 `cores` 的自由排程組外都綁定大核。`matrix`、`core`、`tail`、`boundary` 共用 glibc 設定（停用 mmap 配置，回收門檻 1 GiB）。
+
+| 套件 | 固定條件與用途 |
+| --- | --- |
+| `matrix` | 三種後端、N=1／2／4／8，暖機後比較三版本 5 輪。前 3 輪另測只改前處理或後處理的效果。 |
+| `core` | 三種後端、N=1，暖機後跑 5 輪。比較最佳化 Python、改用與 Rust 相同的 ORT 動態函式庫的 Python 與 Rust。 |
+| `tail` | 三種後端、N=1，三版本各跑 3 輪，每輪暖機後記錄 1,000 筆，檢查長尾延遲與 Python 垃圾回收。 |
+| `startup` | CUDA、TensorRT，N=1，冷啟動 10 輪。比較原版 Python 與 Rust，另測 Python 位元組碼快取、重播張量及重播時省略 OpenCV 匯入的影響。 |
+| `boundary` | 三種後端、N=1，Python 各跑 3 輪，每輪暖機後測 30 筆，單獨計時 OrtValue 輸出轉 NumPy。 |
+| `cores` | CPU、N=1、10 個 intra-op 執行緒，兩種語言各跑 3 輪，比較暖機後自由排程與綁定大核的差異。 |
+
+沿用上方的 `run` 與 `BIN`。先用 `worker --dump` 儲存 N=1 張量，再在第三輪輸出目錄跑 `audit`，讓 `startup` 能依載入清單檢查函式庫快取。`startup.py` 另測空程序、Python 直譯器、個別匯入與 Rust 說明指令，暖機一輪後計時 10 輪。
+
+`http_runner --workers` 在 CUDA、TensorRT 上固定 N=1，沿用上述 glibc 設定。三版本各以 2／4 個獨立程序與 session 跑 3 輪，客戶端專用兩個小核。閉迴路並行數等於程序數，開迴路到達率取同組最慢版本試跑吞吐量的 80%。
+
+```sh
+OUT=/ws/output/round3
+run python3 -m tools.attribution.dgx.worker --dump /ws/cache/tensors
+run python3 -m tools.attribution.dgx.runner "$OUT" /ws/models "$BIN/seggpt_rs" audit
+run python3 -m tools.attribution.dgx.runner "$OUT" /ws/models "$BIN/seggpt_rs" matrix core tail startup boundary cores
+run python3 -m tools.attribution.dgx.startup "$OUT/startup.json" "$BIN"
+run python3 -m tools.attribution.dgx.http_runner "$OUT" /ws/models "$BIN" /ws/data/testset --workers
+run python3 -m tools.attribution.dgx.summary "$OUT" > "$WS/output/round3/summary.json"
+run python3 -m tools.attribution.dgx.public_data "$OUT" /ws/output/round3.tar.gz --prefix round3 --omit 主機名稱
+```
 
 ## 測試
 
