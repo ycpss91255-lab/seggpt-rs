@@ -8,9 +8,10 @@ import tarfile
 
 
 PUBLIC_FILES = {"result.json", "signals.jsonl", "trtexec.log", "times.json",
-                "onnx.sha256", "summary.json", "outputs.json"}
+                "onnx.sha256", "summary.json", "outputs.json", "options.json"}
 # 內容只來自公開映像；四段式套件版本不可當成位址遮蔽。
-IMAGE_FILES = {"images.json", "packages-trt10.txt", "packages-trt11.txt"}
+IMAGE_FILES = {"images.json", "packages-trt10.txt", "packages-trt11.txt",
+               "dpkg-l-trt10.txt", "dpkg-l-trt11.txt"}
 PATTERNS = (
     (re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"), "<gpu>"),
     (re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])"), "<address>"),

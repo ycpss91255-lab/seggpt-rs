@@ -56,6 +56,21 @@ class PublicDataTest(unittest.TestCase):
         files = self.packed(**{"outputs.json": "{}", "trt10.json": "[]"})
         self.assertEqual(list(files), ["raw/build-n1-r1-trt10/outputs.json"])
 
+    def test_options_are_sanitized_and_dpkg_versions_survive(self):
+        path = str(Path("/", "home", "example", "model.onnx"))
+        (self.root / "raw/options.json").write_text(json.dumps({"Model": path}))
+        images = self.root / "raw/images"
+        images.mkdir()
+        listings = {}
+        for major in ("10", "11"):
+            version = ".".join((major, "4", "0", "12"))
+            name = f"dpkg-l-trt{major}.txt"
+            listings[f"raw/images/{name}"] = f"ii  libnvinfer{major}  {version}  arm64\n"
+            (images / name).write_text(listings[f"raw/images/{name}"])
+        files = self.packed()
+        self.assertEqual(json.loads(files.pop("raw/options.json")), {"Model": "<path>"})
+        self.assertEqual(files, listings)
+
     def test_image_evidence_is_published_with_package_versions_intact(self):
         version = ".".join(("10", "16", "1", "11")) + "-1+cuda13.2"
         files = self.packed(**{"images.json": json.dumps({"trt10": version}),
