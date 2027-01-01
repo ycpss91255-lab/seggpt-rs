@@ -47,7 +47,8 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     )?;
 
     let environment = ort::init().build()?;
-    let mut cuda = cuda_provider(false, n);
+    let execution = counts::execution(provider).ok_or("不支援的執行提供者")?;
+    let mut cuda = cuda_provider(execution.tf32, n);
     if n == 8 {
         if let Some(limit) = std::env::var_os("I35_N8_ARENA_BYTES") {
             let bytes = limit
@@ -60,23 +61,35 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
             cuda = cuda.with_memory_limit(bytes);
         }
     }
-    let mut providers = vec![cuda.build().error_on_failure()];
-    match provider.as_str() {
-        "cuda" => {}
-        "tensorrt" => providers.insert(
-            0,
+    let mut providers = Vec::new();
+    if execution.tensorrt {
+        providers.push(
             ep::TensorRT::default()
                 .with_fp16(false)
                 .build()
                 .error_on_failure(),
-        ),
-        _ => return Err("不支援的執行提供者".into()),
+        );
     }
-    let mut builder = Session::builder(&environment)?
-        .with_config_entry("session.disable_cpu_ep_fallback", "1")
-        .map_err(|error| error.to_string())?
+    let mut builder = Session::builder(&environment)?;
+    if execution.gpu {
+        providers.push(cuda.build().error_on_failure());
+        builder = builder
+            .with_config_entry("session.disable_cpu_ep_fallback", "1")
+            .map_err(|error| error.to_string())?;
+    }
+    builder = builder
         .with_execution_providers(providers)
         .map_err(|error| error.to_string())?;
+    if let Some(threads) = counts::threads(std::env::var("I48_THREADS").ok().as_deref())? {
+        builder = builder
+            .with_intra_threads(threads)
+            .map_err(|error| error.to_string())?;
+    }
+    if std::env::var_os("I48_AUDIT").is_some() {
+        builder = builder
+            .with_log_level(ort::logging::LogLevel::Info)
+            .map_err(|error| error.to_string())?;
+    }
     let profile = std::env::var_os("I35_PROFILE");
     if let Some(prefix) = &profile {
         builder = builder
@@ -89,6 +102,8 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
 
     let shape = [n, 3, SIDE * 2, SIDE];
     let mut last_mask = Vec::new();
+    let mut last_prediction = Vec::new();
+    let keep_prediction = std::env::var_os("I35_MASK").is_some();
     let mut infer = || -> Result<Value> {
         let start = Instant::now();
         let prepared = Prepared::new(&case);
@@ -109,6 +124,9 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
             case.target.height() as usize,
         );
         let done = Instant::now();
+        if keep_prediction {
+            last_prediction = pred.iter().flat_map(|value| value.to_le_bytes()).collect();
+        }
         Ok(json!({
             "preprocess_ms": (run - start).as_secs_f64() * 1000.0,
             "session_ms": (post - run).as_secs_f64() * 1000.0,
@@ -127,6 +145,8 @@ pub(super) fn run(args: Vec<String>) -> Result<()> {
     }
     event("done", json!({}))?;
     if let Some(output) = std::env::var_os("I35_MASK") {
+        let output = PathBuf::from(output);
+        fs::write(output.with_extension("f32"), &last_prediction)?;
         fs::write(output, &last_mask)?;
     }
     if profile.is_some() {

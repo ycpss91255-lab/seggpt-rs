@@ -11,7 +11,9 @@ from tools.attribution.jetson import protocol
 
 
 def providers(ep, n):
-    cuda = {"use_tf32": "0"}
+    if ep == "cpu":
+        return [("CPUExecutionProvider", {})]
+    cuda = {"use_tf32": "1" if ep == "cuda-tf32" else "0"}
     if n >= 4:
         cuda.update(arena_extend_strategy="kSameAsRequested", cudnn_conv_algo_search="HEURISTIC")
     if n == 8:
@@ -23,6 +25,14 @@ def providers(ep, n):
     if ep == "tensorrt":
         result.insert(0, ("TensorrtExecutionProvider", {"trt_fp16_enable": "False"}))
     return result
+
+
+def session_settings(ep, environ):
+    """回傳是否禁止退回 CPU EP，以及明確指定的 intra-op 執行緒數。"""
+    threads = environ.get("I48_THREADS")
+    if threads is not None and int(threads) < 1:
+        raise ValueError("I48_THREADS 必須為正整數")
+    return ep != "cpu", int(threads) if threads else None
 
 
 def measure(mode, infer, emit, *, begin=lambda: None):
@@ -58,7 +68,13 @@ def main():
     case = common.cases()[0]
     images = common.load({**case, "refs": [case["refs"][0]] * n})
     options = ort.SessionOptions()
-    options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+    gpu_only, threads = session_settings(ep, os.environ)
+    if gpu_only:
+        options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+    if threads:
+        options.intra_op_num_threads = threads
+    if os.getenv("I48_AUDIT"):
+        options.log_severity_level = 1
     if profile := os.getenv("I35_PROFILE"):
         options.enable_profiling = True
         options.profile_file_prefix = profile
@@ -70,17 +86,18 @@ def main():
     trim = ctypes.CDLL(None).malloc_trim
     trim.argtypes = (ctypes.c_size_t,)
     trim(0)
-    event("ready", pid=os.getpid(), ort_version=ort.__version__)
-    last_mask = None
+    audit = {"provider_options": session.get_provider_options()} if os.getenv("I48_AUDIT") else {}
+    event("ready", pid=os.getpid(), ort_version=ort.__version__, **audit)
+    last_mask = last_prediction = None
 
     def infer():
+        nonlocal last_mask, last_prediction
         times = [perf_counter()]
         inputs = common.inputs(*images)
         times.append(perf_counter())
-        prediction, = session.run(["pred"], inputs)
+        last_prediction, = session.run(["pred"], inputs)
         times.append(perf_counter())
-        nonlocal last_mask
-        last_mask = common.postprocess(prediction, images[0].shape)
+        last_mask = common.postprocess(last_prediction, images[0].shape)
         times.append(perf_counter())
         return {phase: (end - start) * 1000
                 for phase, start, end in zip(protocol.PHASES, times, times[1:])}
@@ -91,6 +108,7 @@ def main():
     if profile:
         session.end_profiling()
     if output := os.getenv("I35_MASK"):
+        Path(output).with_suffix(".f32").write_bytes(last_prediction.tobytes())
         Path(output).write_bytes((last_mask.astype("uint8") * 255).tobytes())
 
 

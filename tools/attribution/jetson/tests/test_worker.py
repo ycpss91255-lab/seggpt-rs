@@ -18,6 +18,19 @@ class WorkerTest(unittest.TestCase):
             "TensorrtExecutionProvider", {"trt_fp16_enable": "False"},
         ))
 
+    def test_tf32_only_changes_the_cuda_flag_and_cpu_uses_no_gpu_provider(self):
+        for n in (1, 8):
+            name, options = worker.providers("cuda-tf32", n)[0]
+            self.assertEqual((name, options), ("CUDAExecutionProvider", {
+                **worker.providers("cuda", n)[0][1], "use_tf32": "1"}))
+        self.assertEqual(worker.providers("cpu", 2), [("CPUExecutionProvider", {})])
+
+    def test_cpu_sessions_allow_cpu_nodes_and_take_an_explicit_thread_count(self):
+        self.assertEqual(worker.session_settings("cpu", {"I48_THREADS": "10"}), (False, 10))
+        self.assertEqual(worker.session_settings("cuda", {}), (True, None))
+        with self.assertRaises(ValueError):
+            worker.session_settings("cpu", {"I48_THREADS": "0"})
+
     def test_n8_can_use_a_shared_larger_arena_when_the_desktop_limit_fails(self):
         with patch.dict("os.environ", {"I35_N8_ARENA_BYTES": str(24 * 1024**3)}):
             self.assertEqual(worker.providers("cuda", 8)[0][1]["gpu_mem_limit"], str(24 * 1024**3))
