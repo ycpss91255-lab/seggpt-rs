@@ -101,14 +101,44 @@ def providers(ep, n):
     return result
 
 
+def inference_windows(times, prepared):
+    # 前處理後讀取 CPU 狀態的空檔不在任何一個延遲分段內。
+    return [[times[0], prepared], [times[1], times[3]]]
+
+
+def measure_long(infer, emit):
+    import gc
+
+    events = []
+    starts = {}
+
+    def collect(phase, info):
+        now = perf_counter()
+        generation = info["generation"]
+        if phase == "start":
+            starts[generation] = now
+        elif phase == "stop" and generation in starts:
+            events.append({"generation": generation, "start_s": starts.pop(generation), "end_s": now})
+
+    gc.callbacks.append(collect)
+    try:
+        for _ in range(protocol.LONG_SAMPLES):
+            emit(infer())
+    finally:
+        gc.callbacks.remove(collect)
+    return events
+
+
 def measure(mode, infer, emit, *, begin=lambda: None):
     if mode != "cold":
         for _ in range(5):
             infer()
     begin()
+    if mode == "long":
+        return measure_long(infer, emit)
     deadline = perf_counter() + 600
     count = 0
-    while count < {"warm": 100, "cold": 1, "sustain": 0, "long": protocol.LONG_SAMPLES}[mode] or (
+    while count < {"warm": 100, "cold": 1, "sustain": 0}[mode] or (
         mode == "sustain" and perf_counter() < deadline
     ):
         emit(infer())
@@ -208,13 +238,16 @@ def main():
                 raise RuntimeError("後處理變體與基線不同")
         row = {phase: (end - start) * 1000
                for phase, start, end in zip(protocol.PHASES, times, times[1:])}
+        if mode == "long":
+            row["inference_windows_s"] = inference_windows(times, prepared)
         row["preprocess_ms"] = (prepared - times[0]) * 1000
         row.update({f"pre_{key}": value for key, value in before.items()})
         row.update({f"post_{key}": value for key, value in after.items()})
         return row
 
-    measure(mode, infer, lambda row: event("sample", **row), begin=lambda: event("begin"))
-    event("done", postprocess_parity=checked.get("postprocess"))
+    gc_events = measure(mode, infer, lambda row: event("sample", **row), begin=lambda: event("begin"))
+    extra = {"gc_events": gc_events} if mode == "long" else {}
+    event("done", postprocess_parity=checked.get("postprocess"), **extra)
     smaps_wait("EXIT")
     event("mask", sha256=hashlib.sha256((last_mask.astype("uint8") * 255).tobytes()).hexdigest())
     if profile:

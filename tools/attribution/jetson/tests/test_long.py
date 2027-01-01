@@ -55,3 +55,43 @@ class LongRunTest(unittest.TestCase):
             rows = json.loads(output.call_args.args[0])["runs"]
             self.assertEqual(len(rows), 64)
             self.assertEqual({r["step"][2] for r in rows}, {"long"})
+
+    def test_gc_callback_records_generations_and_restores_previous_list(self):
+        import gc
+        before = gc.callbacks.copy()
+        calls = 0
+        def infer():
+            nonlocal calls
+            calls += 1
+            if calls == 6:
+                gc.collect(0)
+                gc.collect(1)
+            return calls
+
+        events = worker.measure("long", infer, lambda _: None)
+        self.assertIsInstance(events, list)
+        self.assertTrue({0, 1}.issubset({e["generation"] for e in events}))
+        self.assertTrue(all(0 < e["start_s"] <= e["end_s"] for e in events))
+        self.assertEqual(gc.callbacks, before)
+
+    def test_gc_excludes_warmup_and_cleans_up_on_failure(self):
+        import gc
+        before = gc.callbacks.copy()
+        seen = []
+        def infer():
+            seen.append(len(gc.callbacks) - len(before))
+            if len(seen) == 6:
+                raise RuntimeError("failed inference")
+        with self.assertRaisesRegex(RuntimeError, "failed inference"):
+            worker.measure("long", infer, lambda _: None)
+        self.assertEqual(gc.callbacks, before)
+        self.assertEqual(seen, [0] * 5 + [1])
+        worker.measure("cold", lambda: seen.append(len(gc.callbacks) - len(before)), lambda _: None)
+        self.assertEqual(seen[-1], 0)
+
+    def test_gc_windows_use_same_phase_boundaries_as_latency(self):
+        self.assertTrue(hasattr(worker, "inference_windows"))
+        self.assertEqual(worker.inference_windows([1, 4, 6, 7], 3), [[1, 3], [4, 7]])
+        text = Path(worker.__file__).read_text()
+        self.assertIn('row["inference_windows_s"] = inference_windows(times, prepared)', text)
+        self.assertIn('gc_events', text)
