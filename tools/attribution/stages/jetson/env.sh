@@ -5,7 +5,7 @@ export SEGGPT_ATTRIBUTION_HOST=jetson SEGGPT_JETSON_WORKSPACE=$ws
 data=$ws/data
 models=$ws/output/onnx
 contexts=$ws/cache/contexts
-rust=$ws/cache/target/release/seggpt_rs
+rust=$ws/cache/target-round2/release/seggpt_rs
 results=$ws/output/i46-round2
 test -x "$rust"
 # 桌機工具以 /contexts/seggpt_nN.onnx 讀 EPContext；engine 依模型所在目錄解析。
