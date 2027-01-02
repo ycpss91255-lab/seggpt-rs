@@ -69,7 +69,7 @@ just jetson-build
 
 ## Accuracy and performance
 
-On RTX 5070 Ti, Rust CUDA and TensorRT FP32 each reached ≥0.999 pixel agreement with PyTorch FP32 on 36/36 cases. The two-reference desktop sweep had median end-to-end times of 239.03 ms for CUDA and 204.76 ms for prebuilt TensorRT. The Jetson guide reports Orin accuracy and latency separately. [Desktop benchmark report](doc/rust-spike-report.md) · [Runtime image measurements](doc/rust-runtime.md)
+On RTX 5070 Ti, Rust CUDA and TensorRT FP32 each reached ≥0.999 pixel agreement with PyTorch FP32 on 36/36 cases. The two-reference desktop sweep had median end-to-end times of 239.03 ms for CUDA and 204.76 ms for prebuilt TensorRT. The Jetson guide reports Orin accuracy and latency separately. The switch from CUDA to TensorRT measures an engine change within the same Rust application. [Desktop benchmark report](doc/rust-spike-report.md) · [Runtime image measurements](doc/rust-runtime.md) · [Rust application and deployment](doc/benefits-rust.md) · [Inference engines and loading](doc/benefits-engine.md)
 
 ## License
 

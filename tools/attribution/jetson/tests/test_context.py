@@ -25,3 +25,11 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(options["trt_fp16_enable"], "False")
         self.assertEqual(options["trt_engine_cache_enable"], "True")
         self.assertEqual(options["trt_detailed_build_log"], "True")
+
+    def test_workspace_can_be_left_to_tensorrt(self):
+        _, options = context.build_provider(Path("engine"), level=3, workspace_gib=None)
+        self.assertNotIn("trt_max_workspace_size", options)
+        self.assertIsNone(context.workspace_limit("0"))
+        self.assertEqual(context.workspace_limit("16"), 16)
+        with self.assertRaises(ValueError):
+            context.workspace_limit("-1")

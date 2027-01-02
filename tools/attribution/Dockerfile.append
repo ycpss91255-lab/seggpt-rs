@@ -1,0 +1,29 @@
+# 附加到正式 docker/Dockerfile，共用同一個 native stage。
+FROM python:3.12-slim-bookworm AS attribution-wheels
+RUN python -m pip install --no-cache-dir --target /python \
+    'numpy==2.2.6' 'opencv-python-headless==4.10.0.84' 'onnxruntime-gpu==1.31.1' \
+    && for lib in /python/onnxruntime/capi/libonnxruntime*.so*; do \
+         test -f "$lib" && ln -sf "/opt/seggpt/ort/${lib##*/}" "$lib" || exit 1; \
+       done
+
+FROM ${RUNTIME_IMAGE} AS attribution-python
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/*
+COPY --from=native /native/ /opt/seggpt/
+COPY --from=attribution-wheels /python/ /opt/python/
+WORKDIR /app
+COPY --from=attribution_src tools/attribution/inference.py tools/attribution/accuracy.py tools/attribution/sampling.py tools/attribution/memory.py tools/attribution/report.py /app/tools/attribution/
+COPY --from=attribution_src tools/onnx_export/common.py /app/tools/onnx_export/
+COPY --from=attribution_src tools/deploy_quant/counts.py /app/tools/deploy_quant/
+ENV PYTHONPATH=/opt/python PYTHONDONTWRITEBYTECODE=1 \
+    LD_LIBRARY_PATH=/usr/lib/wsl/lib:/opt/seggpt/ort:/opt/seggpt/cuda:/opt/seggpt/trt
+ENTRYPOINT ["python3", "-m", "tools.attribution.inference"]
+
+FROM devel-base AS attribution-cargo-tree
+RUN cargo tree --locked --offline --edges normal --no-dedupe --prefix none --format '{p}' > /cargo-tree.txt
+
+FROM runtime-base AS attribution-cli
+USER root
+COPY --from=attribution-cargo-tree /cargo-tree.txt /cargo-tree.txt
+COPY --from=devel-base /opt/seggpt-src/target/release/seggpt_rs /usr/local/bin/
+ENTRYPOINT ["seggpt_rs"]
