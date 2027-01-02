@@ -1,13 +1,13 @@
 """彙整 Jetson 原始事件、程序間差異與同期遙測。"""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import json
 from math import sqrt
 from pathlib import Path
 import re
-from statistics import mean, stdev
+from statistics import mean, median, stdev
 
 from rust.jetson.deployment_summary import (
     clock_and_fan, during, parse_tegrastats, statistics, summarize_thermals,
@@ -72,6 +72,48 @@ def clock_evidence(ack, samples):
     }
 
 
+def host_lines(raw, name):
+    for directory, source in ((raw, "raw"), (raw.parent, "parent")):
+        path = directory / name
+        if path.is_file():
+            return source, path.read_text().splitlines()
+    return "missing", []
+
+
+def clock_rows(lines):
+    for line in lines:
+        fields = line.split("\t")
+        if len(fields) != 4:
+            continue
+        try:
+            stamp = float(fields[0])
+        except ValueError:
+            continue
+        yield stamp, [*fields[1:3], *fields[3].split()]
+
+
+def host_clocks(rows, start, end):
+    # matrix.sh 只寫 policy 的 glob 順序，無法由欄位推回實際核心編號。
+    columns = [[], []]
+    for stamp, values in rows:
+        if start <= stamp < end:
+            while len(columns) < len(values):
+                columns.append([])
+            for column, value in zip(columns, values):
+                if value.isdecimal() and int(value) > 0:
+                    column.append(int(value))
+    if not any(columns):
+        return None
+
+    def distribution(values):
+        if not values:
+            return None
+        return {"p50": median(values), "min": min(values), "counts": dict(sorted(Counter(values).items()))}
+
+    return {"gpu_hz": distribution(columns[0]), "emc_hz": distribution(columns[1]),
+            "cpu_policy_khz": [distribution(values) for values in columns[2:]]}
+
+
 def align_telemetry(local, host, start, end):
     readings = [sensor(raw) for raw in host if start - 1 <= raw["time"] <= end + 1]
     for item in local:
@@ -97,7 +139,7 @@ def energy(samples, start, end, count):
             work[rail] += watts * dt
             coverage[rail] += dt
             peaks[rail] = max(peaks[rail], watts)
-    return {
+    result = {
         rail: {
             "average_w": joules / coverage[rail],
             "peak_w": peaks[rail],
@@ -107,6 +149,9 @@ def energy(samples, start, end, count):
         }
         for rail, joules in work.items()
     }
+    for rail in ("module_three_rail", "VDD_CPU_CV"):
+        result.setdefault(rail, {"status": "unavailable", "joules_per_inference": None})
+    return result
 
 
 def inference_clocks(samples):
@@ -142,7 +187,7 @@ def gc_overlap(samples, events):
     return {"events": len(events), "overlap_samples": overlaps, "overlap_by_generation": by_generation}
 
 
-def summarize(result, telemetry):
+def summarize(result, telemetry, clocks=()):
     if result["status"] != "complete":
         return {"status": result["status"], "exit_code": result.get("exit_code"),
                 **({"smaps": result["smaps"]} if "smaps" in result else {})}
@@ -167,7 +212,8 @@ def summarize(result, telemetry):
                                       if point["mem_available_kib"] is not None), default=None),
         "power": energy(telemetry, begin["time"], finish["time"], len(samples)),
         "temperatures_c": summarize_thermals(telemetry, window),
-        "clocks": clock_and_fan(telemetry, telemetry, window),
+        "clocks": {**clock_and_fan(telemetry, telemetry, window),
+                   "host": host_clocks(clocks, begin["time"], finish["time"])},
         "inference_clocks": inference_clocks(samples),
         "host_check": result.get("host_check"),
         "affinity": result.get("affinity"),
@@ -244,8 +290,10 @@ def main():
     args = parser.parse_args()
     runs = {}
     warm_samples = defaultdict(list)
-    path = args.raw / "host-tegrastats.tsv"
-    host = [item for line in path.read_text().splitlines() if (item := host_reading(line))] if path.is_file() else []
+    tegra_source, lines = host_lines(args.raw, "host-tegrastats.tsv")
+    host = [item for line in lines if (item := host_reading(line))]
+    clock_source, lines = host_lines(args.raw, "host-clocks.tsv")
+    clocks = list(clock_rows(lines))
     # 舊資料沿用 4／6，續跑中的奇數尾對也要列出下一對。
     counts = {"warm": 4, "cold": 6, "long": 0}
     for directory in args.raw.glob("*-n*-*-*-*"):
@@ -289,11 +337,15 @@ def main():
                         [row for row in result["events"] if row["event"] == "sample"]
                     )
                 samples = align_telemetry(samples, host, result["started"], result["events"][-1]["time"])
-            runs[step] = summarize(result, samples)
+            runs[step] = summarize(result, samples, clocks)
         else:
             runs[step] = {"status": "pending"}
     ack = args.raw / "ack-on.txt"
     evidence = clock_evidence(ack.read_text() if ack.is_file() else "", [sensor(row) for row in host])
+    evidence["sources"] = {"tegrastats": tegra_source, "clocks": clock_source}
+    if tegra_source == "missing":
+        evidence["tegrastats_total"] = None
+        evidence["tegrastats_samples"] = dict.fromkeys(evidence["tegrastats_samples"])
     print(json.dumps({"runs": [{"step": step, **data} for step, data in runs.items()],
                       "clock_evidence": evidence,
                       "warm": {key: aggregate_warm(group) for key, group in warm_samples.items()},

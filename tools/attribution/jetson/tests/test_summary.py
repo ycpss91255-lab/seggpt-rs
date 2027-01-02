@@ -135,3 +135,61 @@ class SummaryTest(unittest.TestCase):
             steps = [row["step"] for row in json.loads(output.call_args.args[0])["runs"]]
             self.assertEqual(len(steps), 32)
             self.assertEqual({tuple(row[2:4]) for row in steps}, {("warm", 1), ("warm", 2)})
+
+    def test_matrix_host_sources_and_inference_window(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as tmp:
+            group = Path(tmp)
+            raw = group / "raw"
+            dest = raw / "cuda-n1-warm-1-python"
+            dest.mkdir(parents=True)
+            sample = dict(event="sample", preprocess_ms=1, session_ms=2, postprocess_ms=3)
+            events = [dict(event="ready", time=1), dict(event="begin", time=2),
+                      dict(sample, time=2.2), dict(sample, time=2.8), dict(event="done", time=3)]
+            (dest / "result.json").write_text(json.dumps(dict(
+                step=["cuda", 1, "warm", 1, "python"], status="complete", started=0, events=events)))
+
+            def read():
+                with patch("sys.argv", ["summary", str(raw)]), patch("builtins.print") as output:
+                    summary.main()
+                report = json.loads(output.call_args.args[0])
+                return report["clock_evidence"], report["runs"][0]
+
+            tegra = "host-tegrastats.tsv"
+            clocks = "host-clocks.tsv"
+            (group / tegra).write_text("".join(
+                f"{t}\tRAM 1/2MB cpu@43C VIN_SYS_5V0 1000mW/0 VDD_GPU_SOC 3000mW/0 VDD_CPU_CV 2000mW/0\n"
+                for t in (1.75, 2.25, 2.75, 3.25)))
+            (group / clocks).write_text("1\t100\t100\t100 100\n2\t800000000\t2000000000\t700000 900000 \n"
+                                        "2.5\t1000000000\t2000000000\t900000 900000\n3\t100\t100\t100 100\n")
+            evidence, row = read()
+            self.assertEqual(evidence["tegrastats_total"], 4)
+            self.assertEqual(row["temperatures_c"]["cpu"]["average"], 43)
+            self.assertEqual(row["power"]["module_three_rail"]["joules_per_inference"], 3)
+            self.assertEqual(row["power"]["VDD_CPU_CV"]["joules_per_inference"], 1)
+            host = row["clocks"]["host"]
+            self.assertEqual(host["gpu_hz"]["p50"], 900000000)
+            self.assertEqual(host["gpu_hz"]["min"], 800000000)
+            self.assertEqual(host["emc_hz"]["counts"], {"2000000000": 2})
+            self.assertEqual(host["cpu_policy_khz"][0]["p50"], 800000)
+            self.assertEqual(host["cpu_policy_khz"][1]["counts"], {"900000": 2})
+            (raw / clocks).write_text("bad\n2.1\t\t123\t456\n")
+            _, row = read()
+            self.assertIsNone(row["clocks"]["host"]["gpu_hz"])
+            self.assertEqual(row["clocks"]["host"]["emc_hz"]["min"], 123)
+            self.assertEqual(row["power"]["VDD_CPU_CV"]["joules_per_inference"], 1)
+            (raw / tegra).write_text("2\tRAM 1/2MB VDD_CPU_CV 4000mW/0\n3\tRAM 1/2MB VDD_CPU_CV 4000mW/0\n")
+            _, row = read()
+            self.assertEqual(row["power"]["VDD_CPU_CV"]["joules_per_inference"], 2)
+            self.assertIsNone(row["power"]["module_three_rail"]["joules_per_inference"])
+            for directory in (raw, group):
+                for name in (tegra, clocks):
+                    (directory / name).unlink()
+            evidence, row = read()
+            self.assertEqual(evidence["sources"], {"tegrastats": "missing", "clocks": "missing"})
+            self.assertIsNone(row["clocks"]["host"])
+            self.assertIsNone(row["power"]["VDD_CPU_CV"]["joules_per_inference"])
