@@ -106,3 +106,18 @@ with open(os.environ['I35_MASK'], 'wb') as f:
                 lib.unlink()
                 with self.assertRaises(FileNotFoundError):
                     maps_probe.capture(10, "rust")
+
+    def test_legacy_scripts_use_explicit_workspace_and_sibling_baseline(self):
+        legacy = JP7 / "legacy"
+        for name in ("baseline.sh", "trt-l3.sh"):
+            script = legacy / name
+            self.assertTrue(script.is_file(), name)
+            text = script.read_text()
+            self.assertIn("SEGGPT_JETSON_WORKSPACE:?", text)
+            self.assertNotIn("$HOME", text)
+            self.assertNotIn("seggpt-rs-i46", text)
+            self.assertNotIn("uptime; who;", text)
+            self.assertIn("#46", text)
+        rebuild = (legacy / "trt-l3.sh").read_text()
+        self.assertIn('"$here/baseline.sh"', rebuild)
+        self.assertIn("--builder-level 3", rebuild)
